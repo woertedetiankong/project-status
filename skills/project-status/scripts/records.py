@@ -12,6 +12,7 @@ import json
 import os
 import re
 import sqlite3
+import time
 import urllib.parse
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -41,6 +42,7 @@ class Talk:
     key: str
     tool: str
     cwd: str = ''
+    began: str = ''  # the folder it was opened in; Claude Code only continues it from there
     title: str = ''
     parent: str = ''
     terminal: bool = False
@@ -147,17 +149,60 @@ class Claude(Tool):
     def __init__(self, root: str) -> None:
         self.root, self.files, self.seen = root, {}, set()
         home = os.environ.get('CLAUDE_CONFIG_DIR') or os.path.expanduser('~/.claude')
-        self.where = os.path.join(home, 'projects', re.sub(r'[^A-Za-z0-9]', '-', root) + '*')
+        slug = lambda path: os.path.join(home, 'projects', re.sub(r'[^A-Za-z0-9]', '-', path))
+        self.where = slug(root) + '*'
+        # Many people open Claude Code in a folder above the project and let it go in there.
+        self.above, self.scanned, self.apart, self.steps = [], {}, {}, {}
+        folder, top = os.path.dirname(root), os.path.expanduser('~')
+        while inside(folder, top):
+            self.above.append(slug(folder))
+            folder = os.path.dirname(folder)
+
+    def names_it(self, path: str) -> bool:
+        """Whether the file has this project's path in it. A quick look, so that other work in those folders is not read line by line."""
+        at, size, sought = self.scanned.get(path, 0), os.path.getsize(path), json.dumps(self.root, ensure_ascii=False)[1:-1].encode()
+        if at == size:
+            return False
+        with open(path, 'rb') as file:
+            file.seek(max(0, at - len(sought)))
+            rest = b''
+            while True:
+                part = file.read(1 << 22)
+                if not part:
+                    break
+                if sought in rest + part:
+                    return True
+                rest = part[-len(sought):]
+        self.scanned[path] = size
+        return False
+
+    def read_above(self, talks: dict) -> None:
+        """Conversations from the folders above: one counts when at least a quarter of it took place inside the project."""
+        found = [path for one in self.above for path in glob.glob(glob.escape(one) + '/*.jsonl') + glob.glob(glob.escape(one) + '/*/subagents/**/*.jsonl', recursive=True)]
+        for path in sorted((one for one in found if one not in self.files), key=born):
+            if time.time() - os.path.getmtime(path) < 120 * 86400 and self.names_it(path):
+                self.files[path] = Lines(path)
+        for path, lines in self.files.items():
+            if any(path.startswith(one + '/') for one in self.above) and os.path.exists(path):
+                self.one(path, lines, self.apart, True)
+        for name, talk in self.apart.items():
+            here, all_ = self.steps.get(name, (0, 0))
+            if name not in talks and here >= 5 and here * 4 >= all_:
+                talks[name] = talk
+        for name, talk in self.apart.items():
+            if talk.parent in talks and name not in talks:
+                talks[name] = talk
 
     def read(self, talks: dict) -> None:
+        self.read_above(talks)
         paths = glob.glob(self.where + '/*.jsonl') + glob.glob(self.where + '/*/subagents/**/*.jsonl', recursive=True)
         for path in sorted((one for one in paths if one not in self.files), key=born):
             self.files[path] = Lines(path)
         for path, lines in self.files.items():
-            if os.path.exists(path):
+            if os.path.exists(path) and not any(path.startswith(one + '/') for one in self.above):
                 self.one(path, lines, talks)
 
-    def one(self, path: str, lines: Lines, talks: dict) -> None:
+    def one(self, path: str, lines: Lines, talks: dict, above: bool = False) -> None:
         name = os.path.basename(path)[:-6]
         parent = path.split('/subagents/')[0].split('/')[-1] if '/subagents/' in path else ''
         talk = talks.get(name)
@@ -170,12 +215,16 @@ class Claude(Tool):
             else:
                 continue
             if talk is None:
-                if row.get('cwd') and not inside(row['cwd'], self.root):
+                if row.get('cwd') and not inside(row['cwd'], self.root) and not (above and inside(self.root, row['cwd'])):
                     return  # a folder whose name only looks like this project's
                 talk = talks[name] = Talk(name, self.tool, parent=parent)
                 if parent:
                     talk.name(describe(path), 2)
+            if above and row.get('cwd'):
+                here, all_ = self.steps.get(name, (0, 0))
+                self.steps[name] = here + inside(row['cwd'], self.root), all_ + 1
             talk.cwd = row.get('cwd') or talk.cwd
+            talk.began = talk.began or talk.cwd
             if row.get('entrypoint'):
                 talk.terminal = row['entrypoint'] == 'cli'
             kind = row.get('type')
@@ -185,7 +234,7 @@ class Claude(Tool):
                 talk.name(row.get('customTitle', ''), 3)
             elif row.get('subtype') == 'away_summary':
                 if talk.turns and talk.turns[-1].end and row.get('content'):
-                    talk.turns[-1].recap = str(row['content'])
+                    talk.turns[-1].recap = re.sub(r'\s*\([^()]*/config\)\s*$', '', str(row['content']))
             elif kind in ('user', 'assistant') and when(row.get('timestamp')):
                 if row.get('uuid') in self.seen:
                     continue  # copied from the conversation this one was forked from

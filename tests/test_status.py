@@ -23,6 +23,27 @@ class Asking(unittest.TestCase):
         self.assertTrue(question('要不要我先做原型？\n\nSources:\n- [a](https://a.b)')[1])
 
 
+class Above(unittest.TestCase):
+    def test_a_conversation_opened_in_a_folder_above_counts_if_enough_of_it_was_here(self):
+        from unittest import mock
+        from board import again
+        from records import Reader
+        with tempfile.TemporaryDirectory() as folder:
+            home = os.path.realpath(folder); work, root = home + '/work', home + '/work/shop'; os.makedirs(root)
+            place = home + '/.claude/projects/' + ''.join(c if c.isalnum() else '-' for c in work); os.makedirs(place + '/much/subagents')
+            def write(name, *stretches):
+                with open(f'{place}/{name}.jsonl', 'w') as f:
+                    for n, (cwd, many) in enumerate(stretches):
+                        for i in range(many): f.write(json.dumps({'cwd': cwd, 'entrypoint': 'cli', 'type': 'user', 'uuid': f'{name}{n}-{i}', 'timestamp': iso(900 - n * 50 - i), 'message': {'content': f'{name} {i}'}}, separators=(',', ':')) + '\n')
+            write('much', (work, 6), (root, 6)); write('little', (work, 60), (root, 6)); write('none', (work, 9)); write('likeness', (work, 2), (root + '-2', 9))
+            write('much/subagents/agent-a', (work, 3), (root, 1))
+            with mock.patch.dict(os.environ, {'HOME': home, 'CLAUDE_CONFIG_DIR': home + '/.claude', 'CODEX_HOME': home + '/.codex'}):
+                reader = Reader(root); talks = reader.refresh()
+                self.assertEqual((set(talks), reader.problems), ({'much', 'agent-a'}, {}))
+                self.assertEqual(again(talks['much'], root), f'cd {work} && claude --resume much')
+                write('little', (work, 60), (root, 60)); self.assertIn('little', reader.refresh(), 'it went on in the project')
+
+
 class Whole(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -40,7 +61,7 @@ class Whole(unittest.TestCase):
         cls.write(f'/.claude/projects/{slug}/c1/subagents/agent-s1.meta.json', None, {'description': 'Draw the door'})
         cls.write(f'/.claude/projects/{slug}/c2.jsonl', [user('1', 'build it', 9000), user('5', 'price?', 4000), said('6', 'Two prices fit.', 3900, 'tool_use'),
                   {**base, 'type': 'assistant', 'uuid': '7', 'timestamp': iso(3890), 'message': {'stop_reason': 'tool_use', 'content': [{'type': 'tool_use', 'id': 'q', 'name': 'AskUserQuestion', 'input': {'questions': [{'question': 'Which price?', 'options': [{'label': '5'}, {'label': '7'}]}]}}]}},
-                  {**base, 'type': 'system', 'subtype': 'away_summary', 'uuid': '8', 'timestamp': iso(3000), 'content': 'You are choosing a price.'}])
+                  {**base, 'type': 'system', 'subtype': 'away_summary', 'uuid': '8', 'timestamp': iso(3000), 'content': 'You are choosing a price. (turn off recaps in /config)'}])
         cls.write(f'/.claude/projects/{slug}-2/o.jsonl', [{**user('9', 'other', 100), 'cwd': cls.root + '-2'}])
         cx = lambda back, kind, **k: {'timestamp': iso(back), 'type': 'event_msg', 'payload': {'type': kind, **k}}
         cls.write('/.codex/sessions/2026/r1.jsonl', [{'timestamp': iso(9500), 'type': 'session_meta', 'payload': {'id': 'x1', 'cwd': cls.root, 'source': 'cli'}}, cx(9400, 'task_started'), cx(9300, 'task_complete', last_agent_message='你先看看，哪张好？')])
@@ -121,13 +142,13 @@ class Whole(unittest.TestCase):
                 done = save(text); self.assertIn(said, done.stderr); self.assertNotIn('Traceback', done.stderr)
             self.assertIsNone(self.state()['about'])
             done = save(about(asked=[{'id': 'price', 'said': 'price?', 'state': 'done'}], dropped=[{'id': 'old', 'text': 'Old'}])); self.assertIn('1 features', done.stdout, done.stderr)
-            a = self.state()['about']; self.assertEqual((a['since']['later'], a['since']['features']['shop']['later']), (0, False)); pic = a['features'][0]['kept'][0]
+            a = self.state()['about']; self.assertEqual((a['since']['later'], a['since']['features']['shop']['later'], a['since']['features']['shop']['last']), (0, False, 0)); pic = a['features'][0]['kept'][0]
             self.assertEqual(self.get(f'/still?p={self.p}&f={pic}')[1], b'0123456789'); self.assertEqual(self.get(f'/still?p={self.p}&f=../../notes/{self.p}.json')[0], 404)
             with open(self.root + '/out/b.txt', 'w') as file: file.write('b')
             git('add', '-A'); git('commit', '-q', '-m', 'two'); self.assertIn('Saved', save('{"about": {"gone": ["old"]}}').stdout); a = self.state()['about']; self.assertEqual((a['dropped'], a['features'][0]['kept'], a['now']), ([], [pic], 'It sells.'))
             with open(self.root + '/out/b.txt', 'w') as file: file.write('c')
             git('commit', '-q', '-am', 'three'); facts = json.loads(self.run_('project', self.root).stdout); self.assertEqual([line.split()[-1] for line in facts['commits']], ['three'])
-            time.sleep(1.2); a = self.state()['about']; self.assertEqual((a['since']['later'], a['since']['features']['shop']['later']), (1, True)); self.assertEqual(json.loads(self.run_('brief', self.root).stdout)['overview']['features_touched_since'], ['shop'])
+            time.sleep(1.2); a = self.state()['about']; self.assertEqual((a['since']['later'], a['since']['features']['shop']['later'], a['since']['features']['shop']['last'] > 0), (1, True, True)); self.assertEqual(json.loads(self.run_('brief', self.root).stdout)['overview']['features_touched_since'], ['shop'])
         finally:
             import shutil
             shutil.rmtree(self.root + '/.git', ignore_errors=True)

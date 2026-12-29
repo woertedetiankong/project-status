@@ -54,6 +54,7 @@ This needs git. The AI reads code and runs the project in copies, so it takes lo
 
 - Used for real on macOS only. The automatic tests also run on Linux. Windows has not been tried.
 - The whole flow has been tried in Claude Code only. The records of Codex and Antigravity are read, but the skill has not been run inside them yet.
+- A Claude Code conversation opened in a folder above the project counts only if at least a quarter of it took place inside the project, and not if it has been untouched for 120 days.
 - None of the three tools documents its record format, so an update can break reading. The page says which tool is missing; the others go on.
 - Some of "waits for you" is read from an agent's last paragraph, and can be wrong.
 - An agent that waits for a permission only shows as halted.

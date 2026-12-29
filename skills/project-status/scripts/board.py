@@ -10,6 +10,7 @@ import glob
 import hashlib
 import json
 import os
+import shlex
 import subprocess
 import threading
 import time
@@ -169,7 +170,7 @@ class Board:
                     'l': one['row'] or self.row_of(talk, turn.end, notes)}
             if not one['b']:
                 card.update(tool=talk.tool, title=talk.title, options=turn.options, recap=turn.recap, said=turn.said[:12000],
-                            files=self.show(turn.files, talk.cwd), again=again(talk))
+                            files=self.show(turn.files, talk.cwd), again=again(talk, self.root))
             waits.append(card)
         for one in notes['extra']:
             if one['key'] not in notes['done']:
@@ -177,7 +178,7 @@ class Board:
                 waits.append({'key': one['key'], 'a': int(when(one['since']) or now), 'b': None, 'q': one['q'], 'sure': True, 'extra': True,
                               'l': one.get('row') or (talk and self.row_of(talk, now, notes)) or 'talk:', 'tool': talk.tool if talk else '',
                               'title': talk.title if talk else '', 'options': [], 'recap': one.get('why', ''), 'said': '',
-                              'files': self.show(one.get('files', []), talk.cwd if talk else self.root), 'again': again(talk) if talk else ''})
+                              'files': self.show(one.get('files', []), talk.cwd if talk else self.root), 'again': again(talk, self.root) if talk else ''})
         used = {one['l'] for one in runs + waits}
         rows = [{'id': key, 'name': name} for key, name in names.items() if key in used]
         for key in sorted(used - set(names)):
@@ -229,9 +230,11 @@ class Board:
                 'waiting': asks, 'already_added': notes['extra'], 'recent_recaps': recent[-12:], 'problems': state['problems']}
 
 
-def again(talk) -> str:
+def again(talk, root: str) -> str:
     if not talk.terminal:
         return ''
+    if talk.tool == 'Claude Code' and talk.began and talk.began != root:
+        return f'cd {shlex.quote(talk.began)} && claude --resume {talk.key}'
     return {'Claude Code': 'claude --resume ', 'Codex': 'codex resume '}.get(talk.tool, '') + talk.key
 
 

@@ -170,10 +170,14 @@ class Since:
         except (Refused, OSError, subprocess.SubprocessError):
             later = []
         features = {}
+        try:
+            dated = bool(head) and git(self.root, 'rev-list', '--count', '-n', '2', 'HEAD').strip() == '2'  # a first commit says when the files were put into git, not when they changed
+        except (Refused, OSError, subprocess.SubprocessError):
+            dated = False
         for one in about['features']:
             last = 0
             try:
-                last = int(git(self.root, 'log', '-n', '1', '--format=%ct', '--', *one['files']).strip() or 0) if head else 0
+                last = int(git(self.root, 'log', '-n', '1', '--format=%ct', '--', *one['files']).strip() or 0) if dated else 0
             except (Refused, OSError, ValueError, subprocess.SubprocessError):
                 pass
             features[one['id']] = {'last': last, 'later': any(matches(path, one['files']) for path in touched), 'open': any(matches(path, one['files']) for path in open_files),
