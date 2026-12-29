@@ -23,6 +23,13 @@ class Asking(unittest.TestCase):
         self.assertTrue(question('要不要我先做原型？\n\nSources:\n- [a](https://a.b)')[1])
 
 
+class Papers(unittest.TestCase):
+    def test_the_files_a_message_names(self):
+        from records import papers
+        self.assertEqual(papers('See [lines](docs/ep%201.md), [a](/x/b.ts:41-48), `web/cart.ts:3`, [a](/x/b.ts#L4), `npm test`, [site](https://a.b/c.md), [pic](out/a.png), `docs/ep 1.md`'),
+                         ['docs/ep 1.md', '/x/b.ts', 'web/cart.ts'])
+
+
 class Above(unittest.TestCase):
     def test_a_conversation_opened_in_a_folder_above_counts_if_enough_of_it_was_here(self):
         from unittest import mock
@@ -93,6 +100,8 @@ class Whole(unittest.TestCase):
         cls.root = home + '/work/shop'; os.makedirs(cls.root + '/out'); os.makedirs(home + '/work/shop-2')
         open(cls.root + '/out/a.png', 'wb').write(b'0123456789'); open(home + '/secret.png', 'wb').write(b'no')
         os.symlink(home + '/secret.png', cls.root + '/out/link.png')
+        for path in (cls.root + '/plan.md', home + '/secret.txt'):
+            with open(path, 'w') as f: f.write('x')
         cls.env = {**os.environ, 'HOME': home, 'CLAUDE_CONFIG_DIR': home + '/.claude', 'CODEX_HOME': home + '/.codex', 'PROJECT_STATUS_HOME': home + '/.ps', 'PROJECT_STATUS_NO_BROWSER': '1', 'PROJECT_STATUS_PORT': '0', 'PROJECT_STATUS_CHECK': '1'}
         slug = cls.root.replace('/', '-').replace('_', '-').replace('.', '-'); base = {'cwd': cls.root, 'entrypoint': 'cli'}
         user = lambda u, t, back, **k: {**base, 'type': 'user', 'uuid': u, 'timestamp': iso(back), 'turnOrigin': {'kind': 'human'}, 'message': {'content': t}, **k}
@@ -106,7 +115,7 @@ class Whole(unittest.TestCase):
                   {**base, 'type': 'system', 'subtype': 'away_summary', 'uuid': '8', 'timestamp': iso(3000), 'content': 'You are choosing a price. (turn off recaps in /config)'}])
         cls.write(f'/.claude/projects/{slug}-2/o.jsonl', [{**user('9', 'other', 100), 'cwd': cls.root + '-2'}])
         cx = lambda back, kind, **k: {'timestamp': iso(back), 'type': 'event_msg', 'payload': {'type': kind, **k}}
-        cls.write('/.codex/sessions/2026/r1.jsonl', [{'timestamp': iso(9500), 'type': 'session_meta', 'payload': {'id': 'x1', 'cwd': cls.root, 'source': 'cli'}}, cx(9400, 'task_started'), cx(9300, 'task_complete', last_agent_message='你先看看，哪张好？')])
+        cls.write('/.codex/sessions/2026/r1.jsonl', [{'timestamp': iso(9500), 'type': 'session_meta', 'payload': {'id': 'x1', 'cwd': cls.root, 'source': 'cli'}}, cx(9400, 'task_started'), cx(9300, 'task_complete', last_agent_message='[计划](plan.md) `gone.md` [x](../../secret.txt)\n\n你先看看，哪张好？')])
         cls.write('/.codex/sessions/2026/r2.jsonl', [{'timestamp': iso(9500), 'type': 'session_meta', 'payload': {'id': 'x2', 'cwd': '/elsewhere'}}, cx(9400, 'task_started')])
         cls.write('/.codex/session_index.jsonl', [{'id': 'x1', 'thread_name': '拍照'}])
         os.makedirs(home + '/.gemini/antigravity'); db = sqlite3.connect(home + '/.gemini/antigravity/conversation_summaries.db')
@@ -143,6 +152,7 @@ class Whole(unittest.TestCase):
         s = self.state(); waits = {w['q']: w for w in s['waits']}
         self.assertEqual({q for q, w in waits.items() if not w['b']}, {'Which price?', '你先看看，哪张好？'})
         self.assertIsNotNone(waits['Should I go on?']['b'], 'it was answered')
+        self.assertEqual(waits['你先看看，哪张好？']['papers'], [self.root + '/plan.md'], 'only files that are there, in the project')
         self.assertNotIn('Shall I?', waits, 'a sub-agent asks the agent that sent it')
         self.assertEqual((waits['Which price?']['sure'], waits['Which price?']['options'], waits['Which price?']['recap'], waits['Which price?']['again']), (True, ['5', '7'], 'You are choosing a price.', 'claude --resume c2'))
 
@@ -179,7 +189,7 @@ class Whole(unittest.TestCase):
         self.assertNotIn('lost', [w['key'] for w in self.state()['waits']])
         self.assertEqual(self.get('/api/done?p=' + self.p, 'POST', '{"key":"lost","undo":true}', X_Project_Status='1')[0], 200); self.assertIn('lost', [w['key'] for w in self.state()['waits']], 'taken back')
         self.assertIn('Not saved', self.run_('note', self.root, input='{"talks":{"x1":"nowhere"}}').stderr)
-        self.assertEqual(sorted(os.listdir(self.root)), ['out'], 'nothing is written to the project')
+        self.assertEqual(sorted(os.listdir(self.root)), ['out', 'plan.md'], 'nothing is written to the project')
 
     def test_the_overview_is_checked_and_keeps_track(self):
         git = lambda *a: subprocess.run(['git', '-C', self.root, '-c', 'user.name=a', '-c', 'user.email=a@b.c', *a], check=True, capture_output=True, text=True).stdout

@@ -107,6 +107,13 @@ def mentioned(text: str) -> list:
     return [urllib.parse.unquote(one.strip()) for one in found if one.strip().lower().endswith(MEDIA)]
 
 
+def papers(text: str) -> list:
+    """Other files a message names: what it links to, and names with an ending between backticks. Without a line number."""
+    found = re.findall(r'\]\(<?([^)>\n]+)>?\)', text) + re.findall(r'`([^`\n]{1,200}\.\w{1,8}(?::\d+(?:-\d+)?)?)`', text)
+    names = [re.sub(r'(:\d+(-\d+)?|#.*)$', '', urllib.parse.unquote(one.strip())) for one in found if '://' not in one]
+    return [one for one in dict.fromkeys(names) if one and not one.lower().endswith(MEDIA)]
+
+
 def texts(content) -> str:
     if isinstance(content, str):
         return content

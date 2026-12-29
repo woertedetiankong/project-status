@@ -15,7 +15,7 @@ import subprocess
 import threading
 import time
 
-from records import GAP, Reader, inside, when
+from records import GAP, Reader, inside, papers, when
 
 HOME = os.environ.get('PROJECT_STATUS_HOME') or os.path.expanduser('~/.project-status')
 ASKING = 3 * 60  # seconds a call may wait to start before the page says that it may need a permission
@@ -166,6 +166,10 @@ class Board:
                 out.append({'id': key, 'c': os.path.basename(path), 'film': path.lower().endswith(('.mp4', '.webm', '.mov'))})
         return out
 
+    def named(self, said: str, cwd: str) -> list:
+        """The full paths of the project's files a message names."""
+        return list(dict.fromkeys(path for path in (self.file(one, cwd) for one in papers(said)[:40]) if path))[:12]
+
     # ---------- everything ----------
 
     def state(self) -> dict:
@@ -199,14 +203,14 @@ class Board:
                     'l': one['row'] or self.row_of(talk, turn.end, notes)}
             if not one['b']:
                 card.update(tool=talk.tool, title=talk.title, options=turn.options, recap=turn.recap, said=turn.said[:12000],
-                            files=self.show(turn.files, talk.cwd), again=again(talk, self.root))
+                            files=self.show(turn.files, talk.cwd), papers=self.named(turn.said, talk.cwd), again=again(talk, self.root))
             waits.append(card)
         for name, one in halts.items():
             talk, key = talks[name], f"{name}@halt{int(one['at'])}"
             if key not in notes['done']:
                 waits.append({'key': key, 'a': int(one['at']), 'b': None, 'q': notes['names'].get(name) or talk.title or talk.tool, 'sure': False, 'halt': True,
                               'asks': one['asks'], 'wants': one['wants'], 'l': self.row_of(talk, one['at'], notes), 'tool': talk.tool, 'title': talk.title,
-                              'options': [], 'recap': '', 'said': talk.turns[-1].said[:12000], 'files': [], 'again': again(talk, self.root)})
+                              'options': [], 'recap': '', 'said': talk.turns[-1].said[:12000], 'files': [], 'papers': self.named(talk.turns[-1].said, talk.cwd), 'again': again(talk, self.root)})
         for one in notes['extra']:
             if one['key'] not in notes['done']:
                 talk = talks.get(one.get('talk', ''))
