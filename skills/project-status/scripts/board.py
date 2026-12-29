@@ -18,6 +18,8 @@ import time
 from records import GAP, Reader, inside, when
 
 HOME = os.environ.get('PROJECT_STATUS_HOME') or os.path.expanduser('~/.project-status')
+ASKING = 3 * 60  # seconds a call may wait to start before the page says that it may need a permission
+STALE = 3 * 86400  # after this long, work that stopped in the middle is no longer brought up
 EMPTY = {'rows': [], 'talks': {}, 'names': {}, 'asks': {}, 'extra': [], 'done': [], 'about': None}
 
 
@@ -93,6 +95,35 @@ class Board:
                 last = one
         return out
 
+    # ---------- what stopped in the middle ----------
+
+    def head(self, talk):
+        """The conversation that sent this sub-agent, or the talk itself."""
+        for _ in range(20):
+            parent = self.reader.talks.get(talk.parent)
+            if parent is None:
+                break
+            talk = parent
+        return talk
+
+    def halts(self, now: float) -> dict:
+        """Conversations that went quiet before they were done: they wait for a permission, or their window was closed."""
+        teams, out = {}, {}
+        for talk in self.reader.talks.values():
+            if talk.spans and talk.turns:
+                teams.setdefault(self.head(talk).key, []).append(talk)
+        for key, team in teams.items():
+            talk = self.reader.talks[key]
+            if talk.parent or not talk.turns or talk.turns[-1].end:
+                continue
+            at = max(one.spans[-1][1] for one in team)  # while a sub-agent works, the one that sent it is not halted
+            wants = next((what for one in [talk, *team] if not one.turns[-1].end for what in one.calls.values()), '') if talk.asks else ''
+            # Whether a call started is recorded for a conversation's own calls only: a sub-agent's may just take long.
+            if (ASKING if wants and talk.calls else GAP) <= now - at < STALE:
+                # Only Claude Code records which calls did not start; the others may need a permission whenever they can ask for one.
+                out[key] = {'at': at, 'wants': wants, 'asks': bool(wants) or (talk.asks and talk.tool != 'Claude Code')}
+        return out
+
     # ---------- which row ----------
 
     def row_of(self, talk, at: float, notes: dict) -> str:
@@ -148,19 +179,17 @@ class Board:
     def build(self, now: float) -> dict:
         notes, talks = notes_of(self.id), self.reader.talks
         names = {one['id']: one['name'] for one in notes['rows']}
-        runs, waits, pictures = [], [], {}
+        runs, waits, pictures, halts = [], [], {}, self.halts(now)
         for talk in talks.values():
             if not talk.spans:
                 continue
             last = talk.turns[-1] if talk.turns else None
-            live = bool(last and not last.end and now - talk.spans[-1][1] < GAP)
-            quiet = now - talk.spans[-1][1] if last and not last.end and not live and not talk.parent else 0
+            live = bool(last and not last.end and now - talk.spans[-1][1] < GAP and self.head(talk).key not in halts)
             cuts = {self.row_of(talk, a, notes) for a, _ in talk.spans}
             for row in cuts:
                 spans = [[int(a), int(b)] for a, b in talk.spans if self.row_of(talk, a, notes) == row]
                 runs.append({'key': talk.key, 'l': row, 'n': notes['names'].get(talk.key) or talk.title or talk.tool, 'tool': talk.tool,
-                             'm': not talk.parent, 's': spans, 'live': live and spans[-1][1] == int(talk.spans[-1][1]),
-                             'stuck': int(quiet) if 0 < quiet < 12 * 3600 else 0})
+                             'm': not talk.parent, 's': spans, 'live': live and spans[-1][1] == int(talk.spans[-1][1])})
             for turn in talk.turns:
                 for one in self.show(turn.files, talk.cwd):
                     pictures[one['id']] = {**one, 'l': self.row_of(talk, turn.start, notes), 't': int(turn.end or turn.start)}
@@ -172,6 +201,12 @@ class Board:
                 card.update(tool=talk.tool, title=talk.title, options=turn.options, recap=turn.recap, said=turn.said[:12000],
                             files=self.show(turn.files, talk.cwd), again=again(talk, self.root))
             waits.append(card)
+        for name, one in halts.items():
+            talk, key = talks[name], f"{name}@halt{int(one['at'])}"
+            if key not in notes['done']:
+                waits.append({'key': key, 'a': int(one['at']), 'b': None, 'q': notes['names'].get(name) or talk.title or talk.tool, 'sure': False, 'halt': True,
+                              'asks': one['asks'], 'wants': one['wants'], 'l': self.row_of(talk, one['at'], notes), 'tool': talk.tool, 'title': talk.title,
+                              'options': [], 'recap': '', 'said': talk.turns[-1].said[:12000], 'files': [], 'again': again(talk, self.root)})
         for one in notes['extra']:
             if one['key'] not in notes['done']:
                 talk = talks.get(one.get('talk', ''))
@@ -216,7 +251,9 @@ class Board:
                               'to': moment(talk.spans[-1][1]), 'turns': len(talk.turns)})
         asks = [{'ask': one['key'], 'row': one['l'], 'since': moment(one['a']), 'tool': one['tool'], 'question_found': one['q'],
                  'certain': one['sure'], 'recap': one['recap'][:600], 'end_of_message': one['said'][-1800:]}
-                for one in state['waits'] if not one['b'] and not one.get('extra')]
+                for one in state['waits'] if not one['b'] and not one.get('extra') and not one.get('halt')]
+        halted = [{'talk': one['key'].split('@')[0], 'tool': one['tool'], 'title': one['title'], 'row': one['l'], 'since': moment(one['a']), 'may_need_permission': one['asks'], 'wanted_to': one['wants']}
+                  for one in state['waits'] if one.get('halt')]
         recent = [{'talk': talk.key, 'title': talk.title, 'recap': turn.recap[:500]} for talk in talks.values() if not talk.parent
                   for turn in talk.turns[-4:] if turn.recap and time.time() - (turn.end or turn.start) < 5 * 86400]
         waiting = {one['ask'].split('@')[0] for one in asks}
@@ -227,7 +264,7 @@ class Board:
         overview = {'written': None} if not about else {'written': moment(about['written']), 'commits_since': about['since']['later'], 'files_not_committed': about['since']['open'],
                                                         'features_touched_since': [key for key, one in about['since']['features'].items() if one['later'] or one['open']]}
         return {'overview': overview, 'stopped_without_asking': ends[-8:], 'project': self.root, 'rows': notes['rows'], 'not_named_yet': fresh[-120:], 'older_not_shown': max(0, len(fresh) - 120),
-                'waiting': asks, 'already_added': notes['extra'], 'recent_recaps': recent[-12:], 'problems': state['problems']}
+                'waiting': asks, 'halted': halted, 'already_added': notes['extra'], 'recent_recaps': recent[-12:], 'problems': state['problems']}
 
 
 def again(talk, root: str) -> str:
@@ -265,6 +302,6 @@ def merge(project: str, patch: dict, root: str = '') -> dict:
         for one in [row] if isinstance(row, str) else [part.get('row') for part in row]:
             if one not in known:
                 raise ValueError(f'talk {key} is put in the row "{one}", which is not in "rows"')
-    notes['done'] = list(dict.fromkeys(notes['done'] + list(patch.get('done', []))))
+    notes['done'] = [one for one in dict.fromkeys(notes['done'] + list(patch.get('done', []))) if one not in patch.get('undone', [])]
     save(notes_path(project), notes)
     return notes

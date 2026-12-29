@@ -44,6 +44,30 @@ class Above(unittest.TestCase):
                 write('little', (work, 60), (root, 60)); self.assertIn('little', reader.refresh(), 'it went on in the project')
 
 
+class Halted(unittest.TestCase):
+    def test_what_stopped_in_the_middle_and_what_only_takes_long(self):
+        from unittest import mock
+        import board
+        with tempfile.TemporaryDirectory() as folder:
+            home = os.path.realpath(folder); root = home + '/shop'; os.makedirs(root)
+            place = home + '/.claude/projects/' + ''.join(c if c.isalnum() else '-' for c in root)
+            def write(name, back, mode='default', tool='Bash', started=False, stop='tool_use'):
+                rows = [{'type': 'user', 'uuid': name + '1', 'cwd': root, 'entrypoint': 'cli', 'timestamp': iso(back + 60), 'message': {'content': name}, **({'permissionMode': mode} if mode else {})}]
+                if started: rows.append({'type': 'call-started', 'toolUseId': name, 'timestamp': iso(back)})  # it can come before the call itself
+                rows.append({'type': 'assistant', 'uuid': name + '2', 'cwd': root, 'timestamp': iso(back), 'message': {'stop_reason': stop, 'content': [{'type': 'tool_use', 'id': name, 'name': tool, 'input': {'description': 'Delete ' + name}}]}})
+                path = f'{place}/{name}.jsonl'; os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, 'w') as f: f.writelines(json.dumps(r, separators=(',', ':')) + '\n' for r in rows)
+            write('waits', 240); write('just-now', 100); write('runs', 240, started=True); write('free', 240, 'bypassPermissions'); write('closed', 1200, 'bypassPermissions')
+            write('long-gone', 4 * 86400); write('ended', 1200, stop='end_turn'); write('sends', 1200, tool='Agent'); write('sends/subagents/agent-a', 240, None)
+            with mock.patch.dict(os.environ, {'HOME': home, 'CLAUDE_CONFIG_DIR': home + '/.claude', 'CODEX_HOME': home + '/.codex'}), mock.patch.object(board, 'HOME', home + '/ps'):
+                one = board.Board(root); s = one.state(); halted = {w['title']: w for w in s['waits'] if w.get('halt')}
+                self.assertEqual({name: (w['asks'], w['wants']) for name, w in halted.items()}, {'waits': (True, 'Delete waits'), 'closed': (False, '')})
+                self.assertEqual({r['n'] for r in s['runs'] if r['live']}, {'just-now', 'runs', 'free', 'sends/subagents/agent-a'})
+                self.assertEqual({(h['talk'], h['may_need_permission']) for h in one.brief()['halted']}, {('waits', True), ('closed', False)}); self.assertEqual(one.brief()['waiting'], [])
+                key = halted['waits']['key']; still = lambda: key in {w['key'] for w in one.state()['waits']}
+                board.merge(one.id, {'done': [key]}); self.assertFalse(still()); board.merge(one.id, {'undone': [key]}); self.assertTrue(still())
+
+
 class Whole(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -128,6 +152,7 @@ class Whole(unittest.TestCase):
         lost = next(w for w in s['waits'] if w['key'] == 'lost'); self.assertEqual([f['c'] for f in lost['files']], ['a.png']); self.assertIn('选照片', [w['q'] for w in s['waits']])
         self.assertEqual(self.get('/api/done?p=' + self.p, 'POST', '{"key":"lost"}', X_Project_Status='1')[0], 200)
         self.assertNotIn('lost', [w['key'] for w in self.state()['waits']])
+        self.assertEqual(self.get('/api/done?p=' + self.p, 'POST', '{"key":"lost","undo":true}', X_Project_Status='1')[0], 200); self.assertIn('lost', [w['key'] for w in self.state()['waits']], 'taken back')
         self.assertIn('Not saved', self.run_('note', self.root, input='{"talks":{"x1":"nowhere"}}').stderr)
         self.assertEqual(sorted(os.listdir(self.root)), ['out'], 'nothing is written to the project')
 

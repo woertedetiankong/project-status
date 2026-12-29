@@ -31,7 +31,7 @@ A small local program reads the records that Claude Code, Codex and Antigravity 
 
 4. Look at `overview` in the brief. If `written` is empty, or `features_touched_since` has something, read `overview.md` in this folder and write or update the part about the project as a whole. Skip this only if the person asked just what waits for them or who is working.
 
-5. Answer the person in a few lines, in their language: where the project is, what waits for them, most important first, then anything that looks stuck. If nothing waits, say so. Do not repeat the whole page. Do not make decisions for them, and do not continue other conversations' work.
+5. Answer the person in a few lines, in their language: where the project is, what waits for them, most important first, then what is in `halted`: those stopped before they were done and may need a permission. If nothing waits or halted, say so; if you left something in `waiting` as it is because you were not sure, say that too. Do not repeat the whole page. Do not make decisions for them, and do not continue other conversations' work.
 
 ## The notes
 
@@ -60,5 +60,5 @@ Write names and questions in the person's language, as they would say them.
 ## When it goes wrong
 
 - `problems` in the brief names a tool whose records could not be read, usually because that tool changed its format. Say so: the page is missing that tool's work.
-- An agent that waits for a permission, or whose window was closed in the middle, shows as halted. The records do not tell the two apart.
+- An agent that waits for a permission, or whose window was closed in the middle, shows as halted. The records do not tell the two apart for certain: `may_need_permission` is a guess, and `wanted_to` is what it had not started. Do not do that work for it.
 - To stop the local program: `python3 "SKILL_DIR/scripts/status.py" stop`. It also ends by itself after three hours with no page open.

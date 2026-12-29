@@ -169,12 +169,13 @@ class Handler(BaseHTTPRequestHandler):
         if board is None or url.path != '/api/done':
             return self.send(404, b'{}')
         try:
-            key = json.loads(body)['key']
+            said = json.loads(body)
+            key, back = said['key'], said.get('undo') is True
             assert isinstance(key, str)
         except (ValueError, KeyError, TypeError, AssertionError):
             return self.send(400, b'{}')
         with board.lock:
-            merge(board.id, {'done': [key]})
+            merge(board.id, {'undone' if back else 'done': [key]})
         self.send(200, b'{}')
 
 

@@ -27,7 +27,7 @@ Then say to any of them, in your project:
 ## The home page
 
 - **The project**: where it is, what it can do, how far your requests are, what was decided. An AI reads the project and writes this. It has to say how it knows that something works, words given as yours must be in your conversations, and features changed since then are marked.
-- **Who is working**: a row for each requirement, a stroke for each stretch of an agent's work. Yellow means one thing: it waits for you. This part moves to the top while agents are working.
+- **Who is working**: a row for each requirement, a stroke for each stretch of an agent's work. Yellow means one thing: it waits for you, or it halted and may need you. This part moves to the top while agents are working.
 - Click a yellow card for the agent's own words, pictures, and where to answer. Drag the strip at the bottom to look back.
 
 ## The page about a change
@@ -56,8 +56,8 @@ This needs git. The AI reads code and runs the project in copies, so it takes lo
 - The whole flow has been tried in Claude Code only. The records of Codex and Antigravity are read, but the skill has not been run inside them yet.
 - A Claude Code conversation opened in a folder above the project counts only if at least a quarter of it took place inside the project, and not if it has been untouched for 120 days.
 - None of the three tools documents its record format, so an update can break reading. The page says which tool is missing; the others go on.
-- Some of "waits for you" is read from an agent's last paragraph, and can be wrong.
-- An agent that waits for a permission only shows as halted.
+- Some of "waits for you" is read from an agent's last paragraph, and can be wrong. "Not needed any more" takes a card away, and can be undone right after.
+- An agent that went quiet before it was done is listed under "for you to decide", for three days. Whether it waits for a permission or its window was closed is a guess: in Claude Code the page says "may need your permission" when something it wants to do has not started after 3 minutes; for sub-agents, Codex and Antigravity after 15.
 
 ## Tests
 

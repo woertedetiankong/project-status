@@ -51,6 +51,9 @@ class Talk:
     named: int = 0  # how good the title is: 0 none, 1 first message, 2 made by the tool, 3 given by the person
     pending: dict = field(default_factory=dict)
     heard: list = field(default_factory=list)  # what the person said: (when, text)
+    asks: bool = True  # it may stop for a permission; False when the person switched that off
+    calls: dict = field(default_factory=dict)  # what it wants to do and has not started: it may wait for a permission
+    started: set = field(default_factory=set)
 
     def hear(self, at: float, text: str) -> None:
         text = re.sub(r'</?USER_REQUEST>|<ADDITIONAL_METADATA>.*', '', text or '', flags=re.S).strip()
@@ -72,12 +75,14 @@ class Talk:
         if self.turns and not self.turns[-1].end:
             self.finish(self.turns[-1].start if not self.spans else self.spans[-1][1])
         self.turns.append(Turn(at, person))
+        self.calls.clear()
 
     def finish(self, at: float) -> None:
         if not self.turns:
             return
         turn = self.turns[-1]
         turn.end = at
+        self.calls.clear()
         if not turn.recorded:
             turn.ask, asks = question(turn.said)
             turn.sure = False
@@ -207,12 +212,17 @@ class Claude(Tool):
         parent = path.split('/subagents/')[0].split('/')[-1] if '/subagents/' in path else ''
         talk = talks.get(name)
         for raw in lines:
-            if b'"type":"user"' in raw or b'"type":"assistant"' in raw or b'-title"' in raw or b'"away_summary"' in raw:
+            if b'"type":"user"' in raw or b'"type":"assistant"' in raw or b'-title"' in raw or b'"away_summary"' in raw or b'"type":"call-started"' in raw:
                 try:
                     row = json.loads(raw)
                 except ValueError:
                     continue
             else:
+                continue
+            if row.get('type') == 'call-started':  # written once a call is allowed and runs, sometimes before the call itself
+                if talk:
+                    talk.started.add(row.get('toolUseId'))
+                    talk.calls.pop(row.get('toolUseId'), None)
                 continue
             if talk is None:
                 if row.get('cwd') and not inside(row['cwd'], self.root) and not (above and inside(self.root, row['cwd'])):
@@ -227,6 +237,8 @@ class Claude(Tool):
             talk.began = talk.began or talk.cwd
             if row.get('entrypoint'):
                 talk.terminal = row['entrypoint'] == 'cli'
+            if row.get('permissionMode'):
+                talk.asks = row['permissionMode'] != 'bypassPermissions'
             kind = row.get('type')
             if kind == 'ai-title':
                 talk.name(row.get('aiTitle', ''), 2)
@@ -246,6 +258,7 @@ class Claude(Tool):
         results = [x for x in content if isinstance(x, dict) and x.get('type') == 'tool_result'] if isinstance(content, list) else []
         if results:
             for one in results:
+                talk.calls.pop(one.get('tool_use_id'), None)
                 if talk.pending.pop(one.get('tool_use_id'), None) and talk.turns:
                     turn = talk.turns[-1]  # the person answered a question asked in the middle of a turn
                     talk.turns.append(Turn(at, True, said=turn.said))
@@ -286,6 +299,8 @@ class Claude(Tool):
                 turn.files += mentioned(turn.said)
             elif part.get('type') == 'tool_use':
                 name, given = part.get('name', ''), part.get('input') or {}
+                if name not in ('Agent', 'Task') and part.get('id') not in talk.started:  # those two run as long as the agent they sent
+                    talk.calls[part.get('id')] = str(given.get('description') or given.get('command') or given.get('file_path') or name)[:300]
                 if name.endswith('__wrap_up'):
                     turn.recorded, turn.sure, done = True, True, True
                     turn.ask, turn.recap = given.get('ask') or '', given.get('recap') or ''
@@ -369,6 +384,8 @@ class Codex(Tool):
         kind = part.get('type')
         if not at or row.get('type') == 'session_meta':
             return
+        if row.get('type') == 'turn_context':
+            talk.asks = part.get('approval_policy') != 'never'
         if kind == 'task_started':
             talk.begin(at, not talk.parent)
         elif kind == 'user_message':
