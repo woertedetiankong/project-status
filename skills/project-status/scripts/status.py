@@ -79,7 +79,9 @@ class Handler(BaseHTTPRequestHandler):
         if not root:
             return None
         with self.lock:
-            return self.boards.setdefault(key, Board(root))
+            if key not in self.boards:
+                self.boards[key] = Board(root)
+            return self.boards[key]
 
     def summary(self, board) -> dict:
         nested = [self.board_of(one['id']) for one in projects() if one['id'] != board.id and inside(one['root'], board.root)]
@@ -276,6 +278,11 @@ def serve() -> None:
     threading.Thread(target=watch, daemon=True).start()
     signal.signal(signal.SIGTERM, lambda *_: threading.Thread(target=server.shutdown, daemon=True).start())
     server.serve_forever()
+    server.server_close()  # first, so that a newer program can have the address
+    for board in list(Handler.boards.values()):
+        with board.lock:
+            if board.slow:
+                board.keep()
 
 
 def show(url: str) -> None:

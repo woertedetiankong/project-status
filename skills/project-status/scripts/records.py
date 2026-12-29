@@ -8,10 +8,13 @@ Only new lines are read on each call to `Reader.refresh`.
 from __future__ import annotations
 
 import glob
+import hashlib
 import json
 import os
+import pickle
 import re
 import sqlite3
+import sys
 import time
 import urllib.parse
 from dataclasses import dataclass, field
@@ -523,3 +526,62 @@ class Reader:
             except Exception as error:  # one tool's changed format must not hide the others
                 self.problems[one.tool] = f'{type(error).__name__}: {error}'
         return self.talks
+
+
+# ---------- what was read, kept for the next start ----------
+# Some projects have gigabytes of records. Only the program's own folder holds this, readable by the person alone.
+
+def mark() -> str:
+    """Differs when this program, Python or the places of the records differ: what was kept is then read anew."""
+    out = hashlib.sha256(repr((sys.version_info[:2], [os.environ.get(one) for one in ('HOME', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME')])).encode())
+    for name in ('records.py', 'asking.py'):
+        with open(os.path.join(os.path.dirname(os.path.realpath(__file__)), name), 'rb') as file:
+            out.update(file.read())
+    return out.hexdigest()
+
+
+def ends(reader: Reader) -> dict:
+    """The last bytes read of every file: they tell whether it only grew since. Raises OSError if one is gone."""
+    out = {}
+    for tool in reader.tools:
+        for one in tool.files.values():
+            lines = one[0] if isinstance(one, tuple) else one
+            with open(lines.path, 'rb') as file:
+                file.seek(max(0, lines.at - 64))
+                out[lines.path] = file.read(min(lines.at, 64))
+    return out
+
+
+def forget(path: str) -> None:
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
+def remember(reader: Reader, path: str) -> None:
+    fresh = f'{path}.{os.getpid()}'
+    try:
+        held = {'mark': mark(), 'ends': ends(reader), 'reader': reader}
+        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        with open(os.open(fresh, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), 'wb') as file:
+            pickle.dump(held, file)
+        os.replace(fresh, path)
+    except OSError:  # a conversation was deleted: its words must not stay here
+        forget(fresh)
+        forget(path)
+
+
+def recall(path: str, root: str):
+    """The reader as it was kept, or None if anything it read was changed or deleted since."""
+    if not os.path.exists(path):
+        return None
+    try:
+        with open(path, 'rb') as file:
+            held = pickle.load(file)
+        if held['mark'] == mark() and held['reader'].root == root and held['ends'] == ends(held['reader']):
+            return held['reader']
+    except Exception:  # whatever is wrong with it, the records themselves are still there
+        pass
+    forget(path)
+    return None

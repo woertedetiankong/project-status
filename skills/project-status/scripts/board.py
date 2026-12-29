@@ -15,11 +15,12 @@ import subprocess
 import threading
 import time
 
-from records import GAP, Reader, inside, papers, when
+from records import GAP, Reader, forget, inside, papers, recall, remember, when
 
 HOME = os.environ.get('PROJECT_STATUS_HOME') or os.path.expanduser('~/.project-status')
 ASKING = 3 * 60  # seconds a call may wait to start before the page says that it may need a permission
 STALE = 3 * 86400  # after this long, work that stopped in the middle is no longer brought up, and an unchecked question counts as older (page.html: OLD)
+SLOW = 1.0  # seconds: what takes longer to read is kept for the next start
 EMPTY = {'rows': [], 'talks': {}, 'names': {}, 'asks': {}, 'extra': [], 'done': [], 'about': None}
 
 
@@ -60,9 +61,15 @@ def notes_of(project: str) -> dict:
     return {**EMPTY, **load(notes_path(project), {})}
 
 
+def kept_path(project: str) -> str:
+    return os.path.join(HOME, 'read', project + '.pickle')
+
+
 class Board:
     def __init__(self, root: str) -> None:
-        self.root, self.id, self.reader = root, id_of(root), Reader(root)
+        self.root, self.id = root, id_of(root)
+        kept = recall(kept_path(self.id), root)
+        self.reader, self.slow, self.kept_at = kept or Reader(root), bool(kept), time.time() if kept else 0.0
         self.since = None
         self.lock, self.read_at, self.found, self.files = threading.Lock(), 0.0, {}, {}
 
@@ -178,7 +185,18 @@ class Board:
             if now - self.read_at > 2:
                 self.reader.refresh()
                 self.read_at = time.time()
+                self.slow = self.slow or self.read_at - now > SLOW
+                if self.slow and self.read_at - self.kept_at > 600:
+                    self.keep()
             return self.build(now)
+
+    def keep(self) -> None:
+        """What was read of a large project, for the next start. What nobody used for 30 days goes."""
+        remember(self.reader, kept_path(self.id))
+        self.kept_at = time.time()
+        for path in glob.glob(glob.escape(os.path.join(HOME, 'read')) + '/*'):
+            if os.path.exists(path) and self.kept_at - os.path.getmtime(path) > 30 * 86400:
+                forget(path)
 
     def build(self, now: float) -> dict:
         notes, talks = notes_of(self.id), self.reader.talks
@@ -297,7 +315,7 @@ def merge(project: str, patch: dict, root: str = '') -> dict:
     notes = notes_of(project)
     if patch.get('about') is not None:
         from overview import merged
-        reader = Reader(root)
+        reader = recall(kept_path(project), root) or Reader(root)
         reader.refresh()
         notes['about'] = merged(root, os.path.join(HOME, 'about', project), notes['about'] or {}, patch['about'], reader.talks)
     for name in ('talks', 'names', 'asks'):

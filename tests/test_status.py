@@ -19,6 +19,13 @@ class Asking(unittest.TestCase):
         for text in ('三、还缺什么？\n\n什么都不缺。', '下一篇是“怎么养玫瑰？”。', '还在跑，继续等。', 'All tests pass.', '有什么我可以帮你的吗？', '', '```\nok?\n```'):
             self.assertFalse(question(text)[1], text)
 
+    def test_what_is_settled_and_an_offer_to_stop_something_do_not_ask(self):
+        for text in ('The test stays, and I noted your decision in CLAUDE.md so it is not raised again.', 'Your approval is recorded, and the rest is being made now.', 'The server is running; tell me when you want it stopped.',
+                     'It keeps running until you tell me to stop it.', '服务在后台运行，要停的时候告诉我。', '开发服务器还开着，你看完说一声我来关。', '开发服务器还开着，不用了告诉我，我来关。'):
+            self.assertFalse(question(text)[1], text)
+        for text in ('Your verdict on the look is still open.', 'I will not push until you tell me.', 'I noted your decision. Tell me which one goes first.', '你看完说一声，我就提交。', '等你决定。'):
+            self.assertTrue(question(text)[1], text)
+
     def test_a_list_of_sources_at_the_end_hides_nothing(self):
         self.assertTrue(question('要不要我先做原型？\n\nSources:\n- [a](https://a.b)')[1])
 
@@ -73,6 +80,27 @@ class Halted(unittest.TestCase):
                 self.assertEqual({(h['talk'], h['may_need_permission']) for h in one.brief()['halted']}, {('waits', True), ('closed', False)}); self.assertEqual(one.brief()['waiting'], [])
                 key = halted['waits']['key']; still = lambda: key in {w['key'] for w in one.state()['waits']}
                 board.merge(one.id, {'done': [key]}); self.assertFalse(still()); board.merge(one.id, {'undone': [key]}); self.assertTrue(still())
+
+
+class Kept(unittest.TestCase):
+    def test_what_was_read_is_kept_and_dropped_when_a_record_changed_or_went(self):
+        from unittest import mock
+        import board
+        with tempfile.TemporaryDirectory() as folder:
+            home = os.path.realpath(folder); root = home + '/shop'; os.makedirs(root); place = home + '/.claude/projects/' + ''.join(c if c.isalnum() else '-' for c in root); os.makedirs(place)
+            row = lambda n, back: json.dumps({'cwd': root, 'type': 'user', 'uuid': str(n), 'timestamp': iso(back), 'message': {'content': f'word {n}'}}, separators=(',', ':')) + '\n'
+            for name in 'ab':
+                with open(f'{place}/{name}.jsonl', 'w') as f: f.write(row(name, 900))
+            with mock.patch.dict(os.environ, {'HOME': home, 'CLAUDE_CONFIG_DIR': home + '/.claude', 'CODEX_HOME': home + '/.codex'}), mock.patch.object(board, 'HOME', home + '/ps'), mock.patch.object(board, 'SLOW', -1):
+                heard = lambda one: sorted(text for talk in one.reader.talks.values() for _, text in talk.heard)
+                one = board.Board(root); one.state(); path = board.kept_path(one.id); self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+                with open(place + '/a.jsonl', 'a') as f: f.write(row('c', 800))
+                two = board.Board(root); self.assertTrue(two.slow); self.assertEqual(heard(two), ['word a', 'word b'], 'known before anything is read'); two.state(); self.assertEqual(heard(two), ['word a', 'word b', 'word c'])
+                with open(place + '/a.jsonl', 'w') as f: f.write(row('x', 900) + row('y', 800))
+                three = board.Board(root); self.assertFalse(three.slow); self.assertFalse(os.path.exists(path)); three.state(); self.assertEqual(heard(three), ['word b', 'word x', 'word y'])
+                os.remove(place + '/b.jsonl'); self.assertTrue(os.path.exists(path)); three.keep(); self.assertFalse(os.path.exists(path), 'the words of a deleted conversation do not stay')
+                with open(path, 'wb') as f: f.write(b'broken')
+                four = board.Board(root); four.state(); self.assertEqual(heard(four), ['word x', 'word y'])
 
 
 class Together(unittest.TestCase):

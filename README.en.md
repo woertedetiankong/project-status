@@ -28,8 +28,8 @@ Then say to any of them, in your project:
 ## The home page
 
 - **The project**: where it is, what it can do, how far your requests are, what was decided. An AI reads the project and writes this. It has to say how it knows that something works, words given as yours must be in your conversations, and features changed since then are marked.
-- **Who is working**: a row for each requirement, a stroke for each stretch of an agent's work. Yellow means one thing: it waits for you, or it halted and may need you. This part moves to the top while agents are working.
-- Click a yellow card for the agent's own words, pictures, and where to answer. Its options, the files it names and the command to go back are copied with a click. Drag the strip at the bottom to look back.
+- **Who is working**: a row for each requirement, a stroke for each stretch of an agent's work. Yellow means one thing: it waits for you, or it halted and may need you. Pale yellow has waited for longer, grey was answered. After a quiet day the chart looks further back by itself. This part moves to the top while agents are working.
+- Click a yellow card for the agent's own words, pictures, and where to answer. Its options, the files it names and the command to go back are copied with a click. "What changed" lists every page about a change. Drag the strip at the bottom to look back.
 - With more than one project, "All projects" at the top left puts what waits in each of them on one page; click one to open that card in its project. Only projects whose status was opened are there. A project inside another is listed by itself and not counted twice.
 
 ## The page about a change
@@ -38,7 +38,7 @@ Then say to any of them, in your project:
 
 - **Before and after**, with pictures where there is something to see.
 - **What was touched**: changed, not changed but affected, not affected.
-- **What to watch** and **going back**, each marked as tested, tested with made-up data only, or not checked.
+- **What to watch** and **going back**, each marked as tested, tested with made-up data only, or not checked. To go back there is a sentence to copy for your AI.
 - **Code** opens the files, lines and differences.
 
 The files, line counts, touched parts and quoted code come from git, not from the AI. The page is refused if a changed file is missing from it, or if something is called tested without saying how. What to watch and what is affected is still the AI's judgement, and it can miss things. The program cannot tell whether the AI really ran a test it describes.
@@ -47,7 +47,7 @@ This needs git. The AI reads code and runs the project in copies, so it takes lo
 
 ## What it does and does not do
 
-- The local program only reads the conversation records on this computer and the project's git. It writes nothing to your project. Notes, pages and test copies are in `~/.project-status`. Key files such as `.env` and `*.pem` are taken out of the copies; keys written in ordinary code are not recognised.
+- The local program only reads the conversation records on this computer and the project's git. It writes nothing to your project. Notes, pages and test copies are in `~/.project-status`. Key files such as `.env` and `*.pem` are taken out of the copies; keys written in ordinary code are not recognised. For a project whose records take more than a second to read, what was read of the conversations is kept there too, so that it opens faster; once a conversation is deleted, that copy is dropped the next time it is used, and copies unused for 30 days are cleared.
 - The page can only be opened on this computer, and the program uploads nothing. It stops after three hours with no page open.
 - The program uses no AI. Writing up the project, grouping work and wording questions is done by the AI you ask, on that AI's quota. That AI then reads your messages and the ends of conversations, including those with the other two.
 - You cannot answer from the page. Go back to the conversation.

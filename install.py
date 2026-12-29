@@ -19,7 +19,7 @@ TOOLS = {  # the tool, a folder that shows it is used here, where it looks for p
 
 
 def main() -> None:
-    remove, found = '--remove' in sys.argv, False
+    remove, found, done = '--remove' in sys.argv, False, False
     for tool, (home, skills) in TOOLS.items():
         if not os.path.isdir(home):
             continue
@@ -34,8 +34,11 @@ def main() -> None:
         if not remove:
             shutil.copytree(SOURCE, target, ignore=shutil.ignore_patterns('__pycache__', '*.pyc', '.DS_Store'))
         print(f"{tool}: {'removed' if remove else 'installed'} ({target})")
+        done = True
     if not found:
         print('No Claude Code, Codex or Antigravity was found for this user.')
+    if done and not remove:
+        print('\nNext, in one of your projects, say to your AI: “Show the project status”.\n下一步：在你的项目里对 AI 说“看看项目现状”。')
 
 
 if __name__ == '__main__':

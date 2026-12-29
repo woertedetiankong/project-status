@@ -13,6 +13,14 @@ STRONG = re.compile(
     r'verdict|go-ahead|pick|choice)|waiting (for|on) you|say the word|needs? your|once you (approve|confirm|ok|pick|choose))',
     re.I,
 )
+# What sounds the same but needs no answer: something already decided, and an offer to stop what still runs.
+SETTLED = re.compile(
+    r'((noted|recorded|saved|logged|documented|followed|applied|per|based on) your (call|ok|okay|approval|decision|verdict|pick|choice)|'
+    r'your (call|ok|okay|approval|decision|verdict|pick|choice) (is|was|has been) (noted|recorded|saved|applied)|'
+    r'tell me when you want (it|them|the \w+) (stopped|closed|shut down)|until you tell me to stop|'
+    r'停的?(时候|话)[，,]?(告诉我|说一声)|(告诉我|说一声)[，,]?我(来|就|再|会)?(关|停))',
+    re.I,
+)
 SENTENCE = re.compile(r'[^。！？!?\n]*[。！？!?]+[”"」』）)]*|[^。！？!?\n]+')
 
 
@@ -38,6 +46,6 @@ def question(text: str) -> tuple[str, bool]:
         if re.search(r'[?？][）)]*$', one) and not POLITE.search(one):
             return one, True
     for one in reversed(said):
-        if STRONG.search(one):
+        if STRONG.search(SETTLED.sub('', one)):
             return one, True
     return '', False
