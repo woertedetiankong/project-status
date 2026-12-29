@@ -1,0 +1,39 @@
+<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" href="data:,"><style>
+:root{color-scheme:light dark;--bg:#E9EDF5;--sheet:#FBFCFE;--ink:#182445;--dim:#56628A;--done:#A3AFCF;--rule:#D9DFEC;--you:#FFD43B;--on-you:#2B2200}
+@media(prefers-color-scheme:dark){:root{--bg:#10172B;--sheet:#182140;--ink:#E8EDFB;--dim:#9DA9CC;--done:#53618F;--rule:#28345A}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.6 -apple-system,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;font-variant-numeric:tabular-nums}
+a{color:inherit;text-underline-offset:4px;text-decoration-color:var(--done)}a:hover{text-decoration-color:var(--ink)}:focus-visible{outline:3px solid var(--ink);outline-offset:2px;border-radius:4px}[hidden]{display:none!important}
+main{max-width:1200px;margin:0 auto;padding:28px 36px 64px}header{margin-bottom:28px}header p{margin:0;color:var(--dim)}h1{margin:2px 0 0;font-size:34px;line-height:1.25;font-weight:600;letter-spacing:-.01em}header .live{margin-top:8px;font-size:17px;color:var(--ink)}
+.trouble{margin:0 0 16px;padding:10px 14px;border:1px solid var(--done);border-radius:4px}
+.one{display:grid;grid-template-columns:minmax(0,1fr) 380px;gap:28px;background:var(--sheet);border-radius:10px;padding:20px 24px;margin-bottom:12px}.one.calm{padding:14px 24px;grid-template-columns:minmax(0,1fr)}
+h2{font-size:20px;font-weight:600;line-height:1.4;margin:0}.calm h2{font-size:17px}.one p{margin:4px 0 0;max-width:44em}.one .dim{color:var(--dim);font-size:14px}
+.asks{display:grid;gap:8px;align-content:start}.ask{display:block;background:var(--you);color:var(--on-you);border-radius:4px;padding:10px 14px;text-decoration:none}.ask:hover b{text-decoration:underline;text-underline-offset:4px}.ask b{display:block;font-weight:600;line-height:1.45;overflow-wrap:anywhere}.ask span{display:block;font-size:14px;margin-top:2px}.more{color:var(--dim);font-size:14px}
+footer{margin-top:28px;color:var(--dim);font-size:13px}
+@media(max-width:900px){main{padding:20px 16px 32px}h1{font-size:26px}.one,.one.calm{grid-template-columns:minmax(0,1fr);gap:14px;padding:16px}}
+</style></head><body><main><header><p id="nm"></p><h1 id="h" aria-live="polite"></h1><p class="live" id="live"></p></header><p class="trouble" id="trouble" hidden></p><div id="list"></div><footer id="foot"></footer></main>
+<script>
+'use strict';
+const zh=/^zh/i.test(navigator.language),$=i=>document.getElementById(i),J=zh?'，':', ',pl=(n,w)=>`${n} ${w}${n===1?'':'s'}`;
+const day=s=>{const d=new Date(s*1000);return zh?`${d.getMonth()+1} 月 ${d.getDate()} 日`:d.toLocaleDateString('en',{month:'short',day:'numeric'})};
+const dur=s=>{let m=Math.max(1,Math.round(s/60)),h=Math.floor(m/60),d=Math.floor(h/24);if(d)return zh?`${d} 天${h%24?` ${h%24} 小时`:''}`:`${pl(d,'day')}${h%24?` ${h%24} h`:''}`;m%=60;return h?(zh?`${h} 小时${m?` ${m} 分`:''}`:`${h} h${m?` ${m} min`:''}`):(zh?`${m} 分钟`:`${m} min`)};
+const S=zh?{title:'所有项目',busy:n=>`${n} 个项目有事等你`,calm:'没有事等你',older:'没有新的事等你',part:n=>`没有看到等你的事，但有 ${n} 个项目没读全`,reading:n=>`还在读 ${n} 个项目`,first:'正在读对话记录，第一次可能要十几秒。',soon:'还在读…',live:n=>n?`${n} 个 agent 在干活`:'没有 agent 在干活',last:d=>`最近一次干活是 ${d}`,never:'还没有对话记录',old:n=>`另有 ${n} 件较早的可能还在等`,apart:n=>`${n.join('、')} 的单独列出，不算在这里`,more:n=>`还有 ${n} 件`,waited:d=>`等了 ${d}`,halted:n=>`“${n}”停在半路`,still:(d,p)=>`${d}没有动静，`+(p?'可能在等你批准':'还没做完'),plan:'它写好了计划，等你同意',prob:n=>`${n.join('、')} 的记录这次没读成功，少了它的内容`,bad:'这个项目这次没读成功，过一会儿会再试。',gone:'本地小程序停了。在任何一个 AI 里再说一次“看看项目现状”就会重新打开。',none:'还没有项目。在项目里对任何一个 AI 说“看看项目现状”，它就会出现在这里。',foot:'这里只有看过现状的项目。想加一个，就在那个项目里对任何一个 AI 说“看看项目现状”。'}
+:{title:'All projects',busy:n=>`${pl(n,'project')} ${n===1?'needs':'need'} you`,calm:'Nothing waits for you',older:'Nothing new waits for you',part:n=>`Nothing was found that waits, but ${pl(n,'project')} could not be read in full`,reading:n=>`still reading ${pl(n,'project')}`,first:'Reading the records. The first time can take a while.',soon:'Still reading…',live:n=>n?`${pl(n,'agent')} working`:'No agent is working',last:d=>`last worked on ${d}`,never:'no conversations yet',old:n=>`${n} older may still wait`,apart:n=>`${n.join(', ')} listed by itself, not counted here`,more:n=>`${n} more`,waited:d=>`waiting ${d}`,halted:n=>`“${n}” halted`,still:(d,p)=>`quiet for ${d}, `+(p?'may need your permission':'not finished'),plan:'It has a plan ready for you to approve',prob:n=>`The records of ${n.join(', ')} could not be read this time, so that work is missing`,bad:'This project could not be read this time. It is tried again shortly.',gone:'The local program has stopped. Ask any of your AI tools for the project status to open it again.',none:'No projects yet. Say “show the project status” to any AI in a project and it shows up here.',foot:'Only projects whose status was opened are here. To add one, say “show the project status” to any AI in it.'};
+const el=(t,c,x)=>{const e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e},cut=t=>t.length>60?t.slice(0,59)+'…':t;
+document.documentElement.lang=zh?'zh-CN':'en';document.title=$('nm').textContent=S.title;$('h').textContent=S.first;
+let P=null,got={},timer=0,seen='';
+const rank=x=>!x?1:x.failed?1:x.waits.length?3:x.live?2:0;
+function draw(){const now=Date.now()/1000,all=P.map(p=>({...p,x:got[p.id]})),sum=f=>all.reduce((n,p)=>n+(p.x&&!p.x.failed?f(p.x):0),0),k=all.filter(p=>rank(p.x)===3).length,left=all.filter(p=>!p.x).length,bad=all.filter(p=>p.x&&(p.x.failed||p.x.problems.length)).length;
+ $('h').textContent=!P.length?S.none:k?S.busy(k):left?S.first:bad?S.part(bad):sum(x=>x.older)?S.older:S.calm;$('live').textContent=!P.length||left===P.length?'':[S.live(sum(x=>x.live)),left&&k?S.reading(left):''].filter(Boolean).join(J);
+ const n=sum(x=>x.waits.length);document.title=(n?`(${n}) `:'')+S.title;$('foot').textContent=P.length?S.foot:'';
+ all.sort((a,b)=>rank(b.x)-rank(a.x)||((b.x&&b.x.last)||0)-((a.x&&a.x.last)||0));
+ const rows=all.map(p=>{const x=p.x,box=el('section','one'+(rank(x)===3?'':' calm')),d=el('div'),h=el('h2'),a=el('a','',p.name),put=(c,...t)=>{t=t.filter(Boolean);if(t.length)d.append(el('p',c,t.join(J)))};a.href=`/?p=${p.id}`;h.append(a);d.append(h);box.append(d);if(p.where)put('dim',p.where);
+  if(!x){put('dim',S.soon);return box}if(x.failed){put('',S.bad);return box}
+  put('',x.now);put('dim',x.live?S.live(x.live):x.last?S.last(day(x.last)):S.never,x.older?S.old(x.older):'');if(x.apart.length)put('dim',S.apart(x.apart));if(x.problems.length)put('',S.prob(x.problems));
+  if(x.waits.length){const w=el('div','asks');x.waits.slice(0,3).forEach(o=>{const c=el('a','ask');c.href=`/?p=${p.id}&w=${encodeURIComponent(o.key)}`;c.append(el('b','',o.halt?S.halted(cut(o.q)):o.q==='plan'?S.plan:o.q),el('span','',o.halt?S.still(dur(now-o.a),o.asks):S.waited(dur(now-o.a))));w.append(c)});
+   if(x.waits.length>3){const m=el('a','more',S.more(x.waits.length-3));m.href=`/?p=${p.id}`;w.append(m)}box.append(w)}return box});
+ const html=rows.map(r=>r.outerHTML).join('');if(html===seen)return;seen=html;const at=document.activeElement&&document.activeElement.href;$('list').replaceChildren(...rows);if(at)[...$('list').querySelectorAll('a')].find(a=>a.href===at)?.focus()}
+const ask=async u=>{const r=await fetch(u,{cache:'no-store'});if(!r.ok)throw new Error(r.status);return r.json()};
+async function load(){clearTimeout(timer);try{P=await ask('/api/projects');$('trouble').hidden=true;draw();await Promise.all(P.map(async p=>{try{got[p.id]=await ask(`/api/summary?p=${p.id}`)}catch{got[p.id]={failed:true}}draw()}))}
+ catch(e){if(!(e instanceof TypeError))console.error(e);$('trouble').hidden=false;$('trouble').textContent=S.gone;if(!P)$('h').textContent=S.title}timer=setTimeout(load,document.hidden?60000:10000)}
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)load()});load();
+</script></body></html>

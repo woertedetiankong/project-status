@@ -68,6 +68,24 @@ class Halted(unittest.TestCase):
                 board.merge(one.id, {'done': [key]}); self.assertFalse(still()); board.merge(one.id, {'undone': [key]}); self.assertTrue(still())
 
 
+class Together(unittest.TestCase):
+    def test_what_belongs_to_a_project_inside_another_counts_once(self):
+        from unittest import mock
+        import board
+        with tempfile.TemporaryDirectory() as folder:
+            home = os.path.realpath(folder); outer, inner = home + '/work', home + '/work/shop'; os.makedirs(inner)
+            for root, name, back in ((outer, 'a', 500), (outer, 'b', 5 * 86400), (inner, 'c', 400)):
+                place = home + '/.claude/projects/' + ''.join(c if c.isalnum() else '-' for c in root); os.makedirs(place, exist_ok=True)
+                with open(f'{place}/{name}.jsonl', 'w') as f:
+                    for n, (kind, message) in enumerate((('user', {'content': name}), ('assistant', {'stop_reason': 'end_turn', 'content': [{'type': 'text', 'text': f'Done.\n\nShould I ship {name}?'}]}))):
+                        f.write(json.dumps({'cwd': root, 'type': kind, 'uuid': name + str(n), 'timestamp': iso(back - n), 'message': message}, separators=(',', ':')) + '\n')
+            with mock.patch.dict(os.environ, {'HOME': home, 'CLAUDE_CONFIG_DIR': home + '/.claude', 'CODEX_HOME': home + '/.codex'}), mock.patch.object(board, 'HOME', home + '/ps'):
+                small, big = board.Board(inner), board.Board(outer); one = small.summary([]); all_ = big.summary([small])
+                self.assertEqual([w['q'] for w in one['waits']], ['Should I ship c?'])
+                self.assertEqual(([w['q'] for w in all_['waits']], all_['older'], all_['apart']), (['Should I ship a?'], 1, ['shop']))
+                self.assertEqual(len(big.summary([])['waits']), 2, 'alone it has both')
+
+
 class Whole(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -132,6 +150,13 @@ class Whole(unittest.TestCase):
         b = json.loads(self.run_('brief', self.root).stdout)
         self.assertIn('x1', {one['ask'].split('@')[0] for one in b['waiting']} ); self.assertEqual([one['title'] for one in b['stopped_without_asking']], ['Story'])
         self.assertIn(('agent-s1', 'c1'), {(one['talk'], one['under']) for one in b['not_named_yet']})
+
+    def test_all_projects_on_one_page(self):
+        self.assertIn(b'/api/projects', self.get('/')[1]); self.assertIn(b'/api/state', self.get('/?p=' + self.p)[1])
+        known = json.loads(self.get('/api/projects')[1]); self.assertEqual([(one['id'], one['name'], one['where']) for one in known], [(self.p, 'shop', '')])
+        self.assertEqual(self.get('/api/projects', Host='evil.example')[0], 403); self.assertFalse(self.state()['many'])
+        url, rest = self.run_('all').stdout.split('\n', 1); shop, = json.loads(rest); self.assertTrue(url.endswith('/')); self.assertEqual(shop['project'], self.root)
+        self.assertEqual({w['q'] for w in shop['waits']}, {'Which price?', '你先看看，哪张好？'}); self.assertEqual((shop['live'], shop['older'], shop['problems']), (1, 0, []))
 
     def test_only_pictures_inside_the_project_are_served(self):
         pics = self.state()['pics']; self.assertEqual([p['c'] for p in pics], ['a.png'])

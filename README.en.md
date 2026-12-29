@@ -22,6 +22,7 @@ python3 install.py --remove   # takes it out again
 Then say to any of them, in your project:
 
 - "**Show the project status**" opens the page.
+- "**Which project needs me?**" opens one page with all your projects, those with something waiting first.
 - "**Show me this change**" writes a page about one change. You can name it: "show me yesterday's change to the login".
 
 ## The home page
@@ -29,6 +30,7 @@ Then say to any of them, in your project:
 - **The project**: where it is, what it can do, how far your requests are, what was decided. An AI reads the project and writes this. It has to say how it knows that something works, words given as yours must be in your conversations, and features changed since then are marked.
 - **Who is working**: a row for each requirement, a stroke for each stretch of an agent's work. Yellow means one thing: it waits for you, or it halted and may need you. This part moves to the top while agents are working.
 - Click a yellow card for the agent's own words, pictures, and where to answer. Drag the strip at the bottom to look back.
+- With more than one project, "All projects" at the top left puts what waits in each of them on one page; click one to open that card in its project. Only projects whose status was opened are there. A project inside another is listed by itself and not counted twice.
 
 ## The page about a change
 

@@ -19,7 +19,7 @@ from records import GAP, Reader, inside, when
 
 HOME = os.environ.get('PROJECT_STATUS_HOME') or os.path.expanduser('~/.project-status')
 ASKING = 3 * 60  # seconds a call may wait to start before the page says that it may need a permission
-STALE = 3 * 86400  # after this long, work that stopped in the middle is no longer brought up
+STALE = 3 * 86400  # after this long, work that stopped in the middle is no longer brought up, and an unchecked question counts as older (page.html: OLD)
 EMPTY = {'rows': [], 'talks': {}, 'names': {}, 'asks': {}, 'extra': [], 'done': [], 'about': None}
 
 
@@ -236,6 +236,20 @@ class Board:
         about = self.state()['about'] or {}
         notes = notes_of(self.id)
         return facts(self.root, self.id, notes['about'] or {}, self.reader.talks, notes, about.get('since') or {})
+
+    def summary(self, nested: list) -> dict:
+        """One project among all: what waits, who works, when it was last worked on. What belongs to a project in a folder of this one counts there."""
+        state, now = self.state(), time.time()
+        theirs = {key: board for board in nested for key in list(board.reader.talks)}
+        mine = lambda one: one.get('extra') or one['key'].split('@')[0] not in theirs
+        waits = [one for one in state['waits'] if not one['b']]
+        old = lambda one: not one['sure'] and now - one['a'] >= STALE
+        fresh = sorted((one for one in waits if mine(one) and not old(one)), key=lambda one: -one['a'])
+        runs = [one for one in state['runs'] if one['key'] not in theirs]
+        return {'now': (state['about'] or {}).get('now', ''), 'live': len({one['key'] for one in runs if one['live']}), 'last': max((one['s'][-1][1] for one in runs), default=0),
+                'waits': [{'key': one['key'], 'q': one['q'], 'a': one['a'], 'sure': one['sure'], 'tool': one['tool'], 'halt': bool(one.get('halt')), 'asks': bool(one.get('asks'))} for one in fresh],
+                'older': sum(1 for one in waits if mine(one) and old(one)), 'apart': sorted({os.path.basename(theirs[one['key'].split('@')[0]].root) for one in waits if not mine(one)}),
+                'problems': list(state['problems'])}
 
     # ---------- for the AI that runs the skill ----------
 

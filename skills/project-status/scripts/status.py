@@ -2,6 +2,7 @@
 """project-status: one local page that shows what your AI agents are doing on a project and what waits for you.
 
   status.py open  [folder]           open the page (starts the local program if it is not running)
+  status.py all                      open the page with every project, and print what waits in each (JSON)
   status.py brief [folder]           what an AI should name or put in plain words (JSON)
   status.py note  <folder> '<json>'  save those names and words (without the JSON it is read from standard input)
   status.py project [folder]         what an AI reads to write or update the overview of the whole project (JSON)
@@ -34,7 +35,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HERE)
-from board import HOME, Board, id_of, load, merge, notes_of, root_of, save  # noqa: E402
+from board import HOME, Board, id_of, inside, load, merge, notes_of, root_of, save  # noqa: E402
 from change import Change, Refused, page_of, pages, shot, write  # noqa: E402
 from overview import uncovered  # noqa: E402
 
@@ -54,6 +55,13 @@ IDLE = 3 * 3600  # with no page open for this long, the program ends itself
 SERVER, PROJECTS = os.path.join(HOME, 'server.json'), os.path.join(HOME, 'projects.json')
 
 
+def projects() -> list:
+    """Every project whose status was opened and whose folder is still there. `where` tells apart those with the same name."""
+    found = [{'id': key, 'root': root, 'name': os.path.basename(root)} for key, root in load(PROJECTS, {}).items() if os.path.isdir(root)]
+    names = [one['name'] for one in found]
+    return [{**one, 'where': os.path.dirname(one['root']) if names.count(one['name']) > 1 else ''} for one in found]
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
     boards: dict = {}
@@ -64,12 +72,20 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def board(self, query: dict):
-        key = (query.get('p') or [''])[0]
+        return self.board_of((query.get('p') or [''])[0])
+
+    def board_of(self, key: str):
         root = load(PROJECTS, {}).get(key)
         if not root:
             return None
         with self.lock:
             return self.boards.setdefault(key, Board(root))
+
+    def summary(self, board) -> dict:
+        nested = [self.board_of(one['id']) for one in projects() if one['id'] != board.id and inside(one['root'], board.root)]
+        for one in nested:
+            one.state()
+        return board.summary(nested)
 
     def send(self, code: int, body: bytes = b'', kind: str = 'application/json', **more) -> None:
         self.send_response(code)
@@ -97,13 +113,19 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == '/api/hello':
             return self.send(200, json.dumps({'project-status': VERSION, 'here': HERE}).encode())
         if url.path in ('/', '/change'):
-            with open(os.path.join(HERE, 'page.html' if url.path == '/' else 'change.html'), 'rb') as file:
+            with open(os.path.join(HERE, 'change.html' if url.path == '/change' else 'page.html' if query.get('p') else 'all.html'), 'rb') as file:
                 return self.send(200, file.read(), 'text/html; charset=utf-8', Content_Security_Policy="default-src 'none'; img-src 'self' data:; media-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+        if url.path == '/api/projects':
+            return self.send(200, json.dumps([{key: one[key] for key in ('id', 'name', 'where')} for one in projects()], ensure_ascii=False).encode())
+        if url.path == '/api/all':
+            return self.send(200, json.dumps([{'project': one['root'], **self.summary(self.board_of(one['id']))} for one in projects()], ensure_ascii=False).encode())
         board = self.board(query)
         if board is None:
             return self.send(404, b'{}')
+        if url.path == '/api/summary':
+            return self.send(200, json.dumps(self.summary(board), ensure_ascii=False).encode())
         if url.path == '/api/state':
-            body = json.dumps({**board.state(), 'changes': [{key: one[key] for key in ('id', 'title', 'row', 'at')} for one in pages(board.id)]}, ensure_ascii=False).encode()
+            body = json.dumps({**board.state(), 'many': len(projects()) > 1, 'changes': [{key: one[key] for key in ('id', 'title', 'row', 'at')} for one in pages(board.id)]}, ensure_ascii=False).encode()
             tag = '"' + hashlib.sha256(body).hexdigest()[:20] + '"'
             return self.send(304, ETag=tag) if self.headers.get('If-None-Match') == tag else self.send(200, body, ETag=tag)
         if url.path == '/api/brief':
@@ -256,17 +278,27 @@ def serve() -> None:
     server.serve_forever()
 
 
+def show(url: str) -> None:
+    if not os.environ.get('PROJECT_STATUS_NO_BROWSER'):
+        webbrowser.open(url)
+    print(url)
+
+
 def main() -> None:
     what = sys.argv[1] if len(sys.argv) > 1 else 'open'
-    if what in ('-h', '--help', 'help') or what not in ('open', 'brief', 'note', 'project', 'change', 'page', 'stop', 'serve'):
+    if what in ('-h', '--help', 'help') or what not in ('open', 'all', 'brief', 'note', 'project', 'change', 'page', 'stop', 'serve'):
         return print(__doc__)
     if what == 'serve':
         return serve()
     if what == 'stop':
         return print('Stopped.' if stop() else 'It was not running.')
+    if what == 'all':
+        port = start()
+        show(f'http://127.0.0.1:{port}/')
+        return print(json.dumps(ask('/api/all', port), ensure_ascii=False, indent=1))
     root = root_of(sys.argv[2] if len(sys.argv) > 2 else '.')
     if root in ('/', os.path.expanduser('~')):
-        sys.exit('Name the project folder: this is your whole home folder.')
+        sys.exit('Name the project folder: this is your whole home folder. For every project at once: status.py all')
     key, known = id_of(root), load(PROJECTS, {})
     if known.get(key) != root:
         save(PROJECTS, {**known, key: root})
@@ -293,10 +325,7 @@ def main() -> None:
     port = start()
     if what in ('brief', 'project'):
         return print(json.dumps(ask(f'/api/{what}?p={key}', port), ensure_ascii=False, indent=1))
-    url = f'http://127.0.0.1:{port}{where}'
-    if not os.environ.get('PROJECT_STATUS_NO_BROWSER'):
-        webbrowser.open(url)
-    print(url)
+    show(f'http://127.0.0.1:{port}{where}')
 
 
 if __name__ == '__main__':
