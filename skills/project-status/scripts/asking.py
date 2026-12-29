@@ -1,0 +1,43 @@
+"""Does an agent's last message leave something for the person to decide? Used for tools that do not record it.
+
+`question(text)` returns (the sentence that asks, or '', whether it asks). It only looks at the last paragraph: an
+agent that needs an answer says so last, and questions higher up are mostly headings. No model is used, so it can be wrong: the page says "maybe" for these.
+"""
+
+from __future__ import annotations
+
+import re
+
+STRONG = re.compile(
+    r'(等你|由你|告诉我|说一声|要.{0,6}的话|你(挑|选定|定一下|来定|决定|选哪)|你(同意|点头|确认|批准)(的话|后|了)|如果你(同意|想|准备|希望)|需要你(定|选|决定|确认|批准)|你说[“"「]|let me know|tell me|your (call|ok|okay|approval|decision|'
+    r'verdict|go-ahead|pick|choice)|waiting (for|on) you|say the word|needs? your|once you (approve|confirm|ok|pick|choose))',
+    re.I,
+)
+SENTENCE = re.compile(r'[^。！？!?\n]*[。！？!?]+[”"」』）)]*|[^。！？!?\n]+')
+
+
+def plain(text: str) -> str:
+    """Text without code blocks, tables, link targets and Markdown marks."""
+    text = re.sub(r'```.*?(```|\Z)', '\n', text, flags=re.S)
+    text = re.sub(r'!?\[([^\]]*)\]\([^)]*\)', r'\1', text)
+    text = re.sub(r'^\s*\|.*$', '', text, flags=re.M)
+    text = re.sub(r'^\s*(#{1,6}|[-*+]|\d+[.)、]|>)\s+', '', text, flags=re.M)
+    return re.sub(r'[*`_]{1,3}', '', text)
+
+
+POLITE = re.compile(r'(还有什么|有什么)(我)?(可以|能)帮|(anything|something) else', re.I)
+
+
+def question(text: str) -> tuple[str, bool]:
+    text = re.split(r'\n\W*(?:Sources|来源|参考)\W*\n', text)[0]
+    paragraphs = [one.strip() for one in plain(text).split('\n') if re.search(r'\w', one)]
+    if not paragraphs:
+        return '', False
+    said = [one.strip() for one in SENTENCE.findall(paragraphs[-1]) if one.strip()]
+    for one in reversed(said):
+        if re.search(r'[?？][）)]*$', one) and not POLITE.search(one):
+            return one, True
+    for one in reversed(said):
+        if STRONG.search(one):
+            return one, True
+    return '', False

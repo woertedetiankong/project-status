@@ -1,0 +1,162 @@
+"""Run: python3 -m unittest discover -s tests   (made-up records in a temporary home; nothing real is read)"""
+import http.client, json, os, sqlite3, subprocess, sys, tempfile, time, unittest
+from datetime import datetime, timezone
+
+SCRIPTS = os.path.join(os.path.dirname(os.path.realpath(__file__)), '../skills/project-status/scripts')
+sys.path.insert(0, SCRIPTS)
+from asking import question  # noqa: E402
+
+NOW = time.time()
+iso = lambda back: datetime.fromtimestamp(NOW - back, timezone.utc).isoformat().replace('+00:00', 'Z')
+
+
+class Asking(unittest.TestCase):
+    def test_what_asks(self):
+        for text in ('做好了。\n\n你同意的话，我就开始。', 'Done.\n\nShould I push it?', '看过没问题，说一声我就提交。', '改好了。\n\n要加的话我现在就做。', 'It is ready. Let me know which one you want.'):
+            self.assertTrue(question(text)[1], text)
+
+    def test_what_does_not(self):
+        for text in ('三、还缺什么？\n\n什么都不缺。', '下一篇是“怎么养玫瑰？”。', '还在跑，继续等。', 'All tests pass.', '有什么我可以帮你的吗？', '', '```\nok?\n```'):
+            self.assertFalse(question(text)[1], text)
+
+    def test_a_list_of_sources_at_the_end_hides_nothing(self):
+        self.assertTrue(question('要不要我先做原型？\n\nSources:\n- [a](https://a.b)')[1])
+
+
+class Whole(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.dir = tempfile.TemporaryDirectory(); home = cls.home = os.path.realpath(cls.dir.name)
+        cls.root = home + '/work/shop'; os.makedirs(cls.root + '/out'); os.makedirs(home + '/work/shop-2')
+        open(cls.root + '/out/a.png', 'wb').write(b'0123456789'); open(home + '/secret.png', 'wb').write(b'no')
+        os.symlink(home + '/secret.png', cls.root + '/out/link.png')
+        cls.env = {**os.environ, 'HOME': home, 'CLAUDE_CONFIG_DIR': home + '/.claude', 'CODEX_HOME': home + '/.codex', 'PROJECT_STATUS_HOME': home + '/.ps', 'PROJECT_STATUS_NO_BROWSER': '1', 'PROJECT_STATUS_PORT': '0', 'PROJECT_STATUS_CHECK': '1'}
+        slug = cls.root.replace('/', '-').replace('_', '-').replace('.', '-'); base = {'cwd': cls.root, 'entrypoint': 'cli'}
+        user = lambda u, t, back, **k: {**base, 'type': 'user', 'uuid': u, 'timestamp': iso(back), 'turnOrigin': {'kind': 'human'}, 'message': {'content': t}, **k}
+        said = lambda u, t, back, stop='end_turn', **k: {**base, 'type': 'assistant', 'uuid': u, 'timestamp': iso(back), 'message': {'stop_reason': stop, 'content': [{'type': 'text', 'text': t}]}, **k}
+        cls.write(f'/.claude/projects/{slug}/c1.jsonl', [user('1', 'build it', 9000), said('2', 'Drawn: [a](out/a.png) [s](out/link.png) [x](../../secret.png)\n\nShould I go on?', 8000), user('3', 'yes', 7000), said('4', 'Working', 200, 'tool_use'),
+                  {'type': 'ai-title', 'aiTitle': 'Shop front', 'sessionId': 'c1'}])
+        cls.write(f'/.claude/projects/{slug}/c1/subagents/agent-s1.jsonl', [user('s1', 'go', 6000), said('s2', 'Shall I?', 5000)])
+        cls.write(f'/.claude/projects/{slug}/c1/subagents/agent-s1.meta.json', None, {'description': 'Draw the door'})
+        cls.write(f'/.claude/projects/{slug}/c2.jsonl', [user('1', 'build it', 9000), user('5', 'price?', 4000), said('6', 'Two prices fit.', 3900, 'tool_use'),
+                  {**base, 'type': 'assistant', 'uuid': '7', 'timestamp': iso(3890), 'message': {'stop_reason': 'tool_use', 'content': [{'type': 'tool_use', 'id': 'q', 'name': 'AskUserQuestion', 'input': {'questions': [{'question': 'Which price?', 'options': [{'label': '5'}, {'label': '7'}]}]}}]}},
+                  {**base, 'type': 'system', 'subtype': 'away_summary', 'uuid': '8', 'timestamp': iso(3000), 'content': 'You are choosing a price.'}])
+        cls.write(f'/.claude/projects/{slug}-2/o.jsonl', [{**user('9', 'other', 100), 'cwd': cls.root + '-2'}])
+        cx = lambda back, kind, **k: {'timestamp': iso(back), 'type': 'event_msg', 'payload': {'type': kind, **k}}
+        cls.write('/.codex/sessions/2026/r1.jsonl', [{'timestamp': iso(9500), 'type': 'session_meta', 'payload': {'id': 'x1', 'cwd': cls.root, 'source': 'cli'}}, cx(9400, 'task_started'), cx(9300, 'task_complete', last_agent_message='你先看看，哪张好？')])
+        cls.write('/.codex/sessions/2026/r2.jsonl', [{'timestamp': iso(9500), 'type': 'session_meta', 'payload': {'id': 'x2', 'cwd': '/elsewhere'}}, cx(9400, 'task_started')])
+        cls.write('/.codex/session_index.jsonl', [{'id': 'x1', 'thread_name': '拍照'}])
+        os.makedirs(home + '/.gemini/antigravity'); db = sqlite3.connect(home + '/.gemini/antigravity/conversation_summaries.db')
+        db.execute('CREATE TABLE conversation_summaries (conversation_id TEXT, title TEXT, workspace_uris TEXT, parent_conversation_id TEXT)')
+        db.execute('INSERT INTO conversation_summaries VALUES (?,?,?,?)', ('g1', 'Story', json.dumps(['file://' + cls.root]), '')); db.commit(); db.close()
+        cls.write('/.gemini/antigravity/brain/g1/.system_generated/logs/transcript.jsonl', [{'type': 'USER_INPUT', 'status': 'DONE', 'created_at': iso(2000)}, {'type': 'PLANNER_RESPONSE', 'status': 'DONE', 'content': 'All good.', 'created_at': iso(1900)}])
+        cls.url = cls.run_('open', cls.root).stdout.strip(); cls.port, cls.p = int(cls.url.split(':')[2].split('/')[0]), cls.url.split('p=')[1]
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.run_('stop'); cls.dir.cleanup()
+
+    @classmethod
+    def write(cls, path, rows, one=None):
+        os.makedirs(os.path.dirname(cls.home + path), exist_ok=True)
+        with open(cls.home + path, 'w') as f: f.write(json.dumps(one) if rows is None else ''.join(json.dumps(r, separators=(',', ':'), ensure_ascii=False) + '\n' for r in rows))
+
+    @classmethod
+    def run_(cls, *args, **k):
+        return subprocess.run([sys.executable, SCRIPTS + '/status.py', *args], env=cls.env, capture_output=True, text=True, timeout=30, **k)
+
+    def get(self, path, method='GET', body=None, **headers):
+        c = http.client.HTTPConnection('127.0.0.1', self.port, timeout=10); c.request(method, path, body, {k.replace('_', '-'): v for k, v in headers.items()}); r = c.getresponse(); out = r.status, r.read(), r.headers; c.close(); return out
+
+    def state(self):
+        return json.loads(self.get('/api/state?p=' + self.p)[1])
+
+    def test_all_three_tools_are_on_one_page_and_other_projects_are_not(self):
+        s = self.state(); self.assertEqual(s['problems'], {})
+        self.assertEqual({(r['tool'], r['n']) for r in s['runs']}, {('Claude Code', 'Shop front'), ('Claude Code', 'Draw the door'), ('Claude Code', 'price?'), ('Codex', '拍照'), ('Antigravity', 'Story')})
+        self.assertEqual([r['n'] for r in s['runs'] if r['live']], ['Shop front'])
+
+    def test_what_waits(self):
+        s = self.state(); waits = {w['q']: w for w in s['waits']}
+        self.assertEqual({q for q, w in waits.items() if not w['b']}, {'Which price?', '你先看看，哪张好？'})
+        self.assertIsNotNone(waits['Should I go on?']['b'], 'it was answered')
+        self.assertNotIn('Shall I?', waits, 'a sub-agent asks the agent that sent it')
+        self.assertEqual((waits['Which price?']['sure'], waits['Which price?']['options'], waits['Which price?']['recap'], waits['Which price?']['again']), (True, ['5', '7'], 'You are choosing a price.', 'claude --resume c2'))
+
+    def test_the_brief_has_what_an_ai_needs(self):
+        b = json.loads(self.run_('brief', self.root).stdout)
+        self.assertIn('x1', {one['ask'].split('@')[0] for one in b['waiting']} ); self.assertEqual([one['title'] for one in b['stopped_without_asking']], ['Story'])
+        self.assertIn(('agent-s1', 'c1'), {(one['talk'], one['under']) for one in b['not_named_yet']})
+
+    def test_only_pictures_inside_the_project_are_served(self):
+        pics = self.state()['pics']; self.assertEqual([p['c'] for p in pics], ['a.png'])
+        code, body, _ = self.get(f"/file?p={self.p}&i={pics[0]['id']}", Range='bytes=2-4'); self.assertEqual((code, body), (206, b'234'))
+        self.assertEqual(self.get(f'/file?p={self.p}&i=../../secret.png')[0], 404)
+
+    def test_other_sites_are_kept_out(self):
+        self.assertEqual(self.get('/api/state?p=' + self.p, Host='evil.example')[0], 403)
+        self.assertEqual(self.get('/api/done?p=' + self.p, 'POST', '{"key":"a"}')[0], 403)
+        self.assertNotIn('Access-Control-Allow-Origin', self.get('/api/state?p=' + self.p)[2])
+
+    def test_z_notes_group_rename_settle_and_refuse_a_wrong_row(self):
+        wait = next(w for w in self.state()['waits'] if w['q'].startswith('你先看看'))
+        note = {'rows': [{'id': 'photos', 'name': '照片'}], 'talks': {'x1': 'photos', 'c1': 'photos'}, 'names': {'agent-s1': '画门'}, 'asks': {wait['key']: {'q': '选照片'}},
+                'extra': [{'key': 'lost', 'q': '看样图', 'since': iso(500), 'row': 'photos', 'files': ['out/a.png', '../../secret.png']}]}
+        self.assertIn('Saved', self.run_('note', self.root, input=json.dumps(note)).stdout)
+        s = self.state(); self.assertEqual({r['n'] for r in s['runs'] if r['l'] == 'photos'}, {'Shop front', '画门', '拍照'})
+        lost = next(w for w in s['waits'] if w['key'] == 'lost'); self.assertEqual([f['c'] for f in lost['files']], ['a.png']); self.assertIn('选照片', [w['q'] for w in s['waits']])
+        self.assertEqual(self.get('/api/done?p=' + self.p, 'POST', '{"key":"lost"}', X_Project_Status='1')[0], 200)
+        self.assertNotIn('lost', [w['key'] for w in self.state()['waits']])
+        self.assertIn('Not saved', self.run_('note', self.root, input='{"talks":{"x1":"nowhere"}}').stderr)
+        self.assertEqual(sorted(os.listdir(self.root)), ['out'], 'nothing is written to the project')
+
+    def test_the_overview_is_checked_and_keeps_track(self):
+        git = lambda *a: subprocess.run(['git', '-C', self.root, '-c', 'user.name=a', '-c', 'user.email=a@b.c', *a], check=True, capture_output=True, text=True).stdout
+        try:
+            git('init', '-q'); git('add', '-A'); git('commit', '-q', '-m', 'one')
+            f = {'id': 'shop', 'name': 'Shop', 'what': 'Sells.', 'state': 'works', 'how': 'bought one', 'files': ['out/*'], 'pics': ['out/a.png'], 'said': 'build it'}
+            about = lambda **k: json.dumps({'about': {'now': 'It sells.', 'features': [f], **k}}); save = lambda text: self.run_('note', self.root, input=text)
+            for text, said in ((about(features=[{**f, 'said': 'I never said this'}]), 'own words'), (about(features=[{**f, 'how': ''}]), 'is said to be works'), (about(features=[{**f, 'state': 'partly'}]), 'missing'), (about(features=[{**f, 'files': ['nope/*']}]), 'match none'),
+                               (about(features=[{**f, 'rows': ['nowhere']}]), 'do not exist'), (about(asked=[{'id': 'a', 'text': 'x', 'state': 'todo'}]), '"note"'), (about(now=''), 'needs "now"'), (about(features=[{**f, 'pics': ['out']}]), 'not a picture')):
+                done = save(text); self.assertIn(said, done.stderr); self.assertNotIn('Traceback', done.stderr)
+            self.assertIsNone(self.state()['about'])
+            done = save(about(asked=[{'id': 'price', 'said': 'price?', 'state': 'done'}], dropped=[{'id': 'old', 'text': 'Old'}])); self.assertIn('1 features', done.stdout, done.stderr)
+            a = self.state()['about']; self.assertEqual((a['since']['later'], a['since']['features']['shop']['later']), (0, False)); pic = a['features'][0]['kept'][0]
+            self.assertEqual(self.get(f'/still?p={self.p}&f={pic}')[1], b'0123456789'); self.assertEqual(self.get(f'/still?p={self.p}&f=../../notes/{self.p}.json')[0], 404)
+            with open(self.root + '/out/b.txt', 'w') as file: file.write('b')
+            git('add', '-A'); git('commit', '-q', '-m', 'two'); self.assertIn('Saved', save('{"about": {"gone": ["old"]}}').stdout); a = self.state()['about']; self.assertEqual((a['dropped'], a['features'][0]['kept'], a['now']), ([], [pic], 'It sells.'))
+            with open(self.root + '/out/b.txt', 'w') as file: file.write('c')
+            git('commit', '-q', '-am', 'three'); facts = json.loads(self.run_('project', self.root).stdout); self.assertEqual([line.split()[-1] for line in facts['commits']], ['three'])
+            time.sleep(1.2); a = self.state()['about']; self.assertEqual((a['since']['later'], a['since']['features']['shop']['later']), (1, True)); self.assertEqual(json.loads(self.run_('brief', self.root).stdout)['overview']['features_touched_since'], ['shop'])
+        finally:
+            import shutil
+            shutil.rmtree(self.root + '/.git', ignore_errors=True)
+            if os.path.exists(self.root + '/out/b.txt'): os.remove(self.root + '/out/b.txt')
+            os.remove(f'{self.home}/.ps/notes/{self.p}.json')
+
+    def test_an_update_replaces_the_program_that_still_runs(self):
+        import shutil
+        with tempfile.TemporaryDirectory() as d:
+            shutil.copytree(SCRIPTS, d + '/new'); env = {**self.env, 'PROJECT_STATUS_HOME': d + '/ps'}
+            go = lambda where, *a: subprocess.run([sys.executable, where + '/status.py', *a], env=env, capture_output=True, text=True, timeout=30).stdout
+            def server():
+                with open(d + '/ps/server.json') as f: return json.load(f)
+            go(SCRIPTS, 'open', self.root); one = server(); go(SCRIPTS, 'open', self.root); self.assertEqual(server(), one)
+            with open(d + '/new/board.py', 'a') as f: f.write('# newer\n')
+            go(d + '/new', 'open', self.root); two = server(); self.assertNotEqual(one['pid'], two['pid'])
+            with self.assertRaises(OSError): http.client.HTTPConnection('127.0.0.1', one['port'], timeout=2).connect() if one['port'] != two['port'] else os.kill(one['pid'], 0)
+            self.assertIn('Stopped', go(d + '/new', 'stop'))
+
+    def test_a_broken_file_hides_nothing_else(self):
+        self.write('/.codex/sessions/2026/broken.jsonl', [[1]]); self.write('/.codex/sessions/2026/r0.jsonl', [{'type': 'session_meta', 'payload': []}])
+        time.sleep(2.2); s = self.state(); self.assertEqual(s['problems'], {}); self.assertTrue({'Story', '拍照'} <= {r['n'] for r in s['runs']})
+
+    def test_a_tool_that_changed_its_format_is_named_and_the_others_stay(self):
+        os.environ.update({k: self.env[k] for k in ('HOME', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME')})
+        from records import Reader
+        r = Reader(self.root); r.tools[0].read = lambda talks: 1 / 0
+        self.assertEqual({t.tool for t in r.refresh().values()}, {'Codex', 'Antigravity'}); self.assertEqual(list(r.problems), ['Claude Code'])
+
+
+if __name__ == '__main__':
+    unittest.main()

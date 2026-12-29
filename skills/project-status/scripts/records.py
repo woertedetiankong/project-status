@@ -1,0 +1,452 @@
+"""Reads the conversation records Claude Code, Codex and Antigravity keep on this computer. It never writes to them.
+
+Each tool has its own reader, so a changed format in one leaves the others working. All give the same thing: `Talk`s
+(a conversation or a sub-agent) with the times something happened, and `Turn`s (from being asked to stopping).
+Only new lines are read on each call to `Reader.refresh`.
+"""
+
+from __future__ import annotations
+
+import glob
+import json
+import os
+import re
+import sqlite3
+import urllib.parse
+from dataclasses import dataclass, field
+from datetime import datetime
+
+from asking import question
+
+GAP = 15 * 60  # seconds without anything happening after which an agent counts as stopped
+MEDIA = ('.png', '.jpg', '.jpeg', '.webp', '.gif', '.mp4', '.webm', '.mov')
+
+
+@dataclass
+class Turn:
+    start: float
+    person: bool  # started by the person, not by another agent or a finished task
+    said: str = ''
+    ask: str = ''
+    sure: bool = False  # the tool itself recorded that it asks; otherwise it is read from the text
+    options: list = field(default_factory=list)
+    recap: str = ''
+    end: float = 0.0  # 0 while it goes on
+    recorded: bool = False  # the tool recorded how the turn ended
+    files: list = field(default_factory=list)
+
+
+@dataclass
+class Talk:
+    key: str
+    tool: str
+    cwd: str = ''
+    title: str = ''
+    parent: str = ''
+    terminal: bool = False
+    spans: list = field(default_factory=list)
+    turns: list = field(default_factory=list)
+    named: int = 0  # how good the title is: 0 none, 1 first message, 2 made by the tool, 3 given by the person
+    pending: dict = field(default_factory=dict)
+    heard: list = field(default_factory=list)  # what the person said: (when, text)
+
+    def hear(self, at: float, text: str) -> None:
+        text = re.sub(r'</?USER_REQUEST>|<ADDITIONAL_METADATA>.*', '', text or '', flags=re.S).strip()
+        if text:
+            self.heard.append((at, text[:4000]))
+
+    def beat(self, at: float) -> None:
+        if self.spans and at - self.spans[-1][1] <= GAP:
+            self.spans[-1][1] = max(at, self.spans[-1][1])
+        elif not self.spans or at > self.spans[-1][1]:
+            self.spans.append([at, at])
+
+    def name(self, title: str, rank: int) -> None:
+        title = re.sub(r'\s+', ' ', title or '').strip()
+        if title and rank >= self.named:
+            self.title, self.named = title[:120], rank
+
+    def begin(self, at: float, person: bool) -> None:
+        if self.turns and not self.turns[-1].end:
+            self.finish(self.turns[-1].start if not self.spans else self.spans[-1][1])
+        self.turns.append(Turn(at, person))
+
+    def finish(self, at: float) -> None:
+        if not self.turns:
+            return
+        turn = self.turns[-1]
+        turn.end = at
+        if not turn.recorded:
+            turn.ask, asks = question(turn.said)
+            turn.sure = False
+            if not asks:
+                turn.ask = ''
+
+
+def when(text) -> float:
+    try:
+        return datetime.fromisoformat(str(text).replace('Z', '+00:00')).timestamp()
+    except ValueError:
+        return 0.0
+
+
+def inside(path: str, root: str) -> bool:
+    return path == root or path.startswith(root.rstrip('/') + '/')
+
+
+def mentioned(text: str) -> list:
+    """Pictures and films a message links to."""
+    found = re.findall(r'\]\(<?([^)>\n]+)>?\)', text) + re.findall(r'`([^`\n]+)`', text)
+    return [urllib.parse.unquote(one.strip()) for one in found if one.strip().lower().endswith(MEDIA)]
+
+
+def texts(content) -> str:
+    if isinstance(content, str):
+        return content
+    return '\n'.join(x.get('text', '') for x in content or [] if isinstance(x, dict) and x.get('type') == 'text')
+
+
+class Tool:
+    """Counts records it could not make sense of: a few are skipped, many mean the tool changed its format."""
+
+    tool = ''
+    good = bad = 0
+
+    def safely(self, act, *given) -> None:
+        try:
+            act(*given)
+            self.good += 1
+        except (AttributeError, KeyError, TypeError, ValueError, IndexError):
+            self.bad += 1
+
+    def trouble(self) -> str:
+        return f'{self.bad} of {self.good + self.bad} records were not understood' if self.bad > 5 and self.bad > self.good * 0.2 else ''
+
+
+class Lines:
+    """New complete lines of a growing file."""
+
+    def __init__(self, path: str) -> None:
+        self.path, self.at = path, 0
+
+    def __iter__(self):
+        if os.path.getsize(self.path) <= self.at:
+            return
+        with open(self.path, 'rb') as file:
+            file.seek(self.at)
+            for line in file:
+                if not line.endswith(b'\n'):
+                    break
+                self.at += len(line)
+                yield line
+
+
+class Claude(Tool):
+    tool = 'Claude Code'
+
+    def __init__(self, root: str) -> None:
+        self.root, self.files, self.seen = root, {}, set()
+        home = os.environ.get('CLAUDE_CONFIG_DIR') or os.path.expanduser('~/.claude')
+        self.where = os.path.join(home, 'projects', re.sub(r'[^A-Za-z0-9]', '-', root) + '*')
+
+    def read(self, talks: dict) -> None:
+        paths = glob.glob(self.where + '/*.jsonl') + glob.glob(self.where + '/*/subagents/**/*.jsonl', recursive=True)
+        for path in sorted((one for one in paths if one not in self.files), key=born):
+            self.files[path] = Lines(path)
+        for path, lines in self.files.items():
+            if os.path.exists(path):
+                self.one(path, lines, talks)
+
+    def one(self, path: str, lines: Lines, talks: dict) -> None:
+        name = os.path.basename(path)[:-6]
+        parent = path.split('/subagents/')[0].split('/')[-1] if '/subagents/' in path else ''
+        talk = talks.get(name)
+        for raw in lines:
+            if b'"type":"user"' in raw or b'"type":"assistant"' in raw or b'-title"' in raw or b'"away_summary"' in raw:
+                try:
+                    row = json.loads(raw)
+                except ValueError:
+                    continue
+            else:
+                continue
+            if talk is None:
+                if row.get('cwd') and not inside(row['cwd'], self.root):
+                    return  # a folder whose name only looks like this project's
+                talk = talks[name] = Talk(name, self.tool, parent=parent)
+                if parent:
+                    talk.name(describe(path), 2)
+            talk.cwd = row.get('cwd') or talk.cwd
+            if row.get('entrypoint'):
+                talk.terminal = row['entrypoint'] == 'cli'
+            kind = row.get('type')
+            if kind == 'ai-title':
+                talk.name(row.get('aiTitle', ''), 2)
+            elif kind == 'custom-title':
+                talk.name(row.get('customTitle', ''), 3)
+            elif row.get('subtype') == 'away_summary':
+                if talk.turns and talk.turns[-1].end and row.get('content'):
+                    talk.turns[-1].recap = str(row['content'])
+            elif kind in ('user', 'assistant') and when(row.get('timestamp')):
+                if row.get('uuid') in self.seen:
+                    continue  # copied from the conversation this one was forked from
+                self.seen.add(row.get('uuid'))
+                self.safely(self.user if kind == 'user' else self.agent, talk, row, when(row['timestamp']))
+
+    def user(self, talk: Talk, row: dict, at: float) -> None:
+        content = (row.get('message') or {}).get('content')
+        results = [x for x in content if isinstance(x, dict) and x.get('type') == 'tool_result'] if isinstance(content, list) else []
+        if results:
+            for one in results:
+                if talk.pending.pop(one.get('tool_use_id'), None) and talk.turns:
+                    turn = talk.turns[-1]  # the person answered a question asked in the middle of a turn
+                    talk.turns.append(Turn(at, True, said=turn.said))
+                    talk.hear(at, texts(one.get('content')))
+            talk.beat(at)
+            return
+        said = re.sub(r'<system-reminder>.*?</system-reminder>', '', texts(content), flags=re.S).strip()
+        if row.get('isMeta') and origin(row) != 'peer':
+            return
+        if said.startswith('[Request interrupted'):
+            if talk.turns:
+                talk.turns[-1].recorded = True
+                talk.finish(at)
+            return
+        if not said or said.startswith(('<command-', '<local-command', 'This session is being continued', 'Caveat:')):
+            return
+        who = origin(row)
+        person = who == 'human' or (who is None and not said.startswith('<'))
+        talk.begin(at, person)
+        talk.beat(at)
+        if person:
+            talk.hear(at, said)
+            talk.name(said, 1 if not talk.title else 0)
+
+    def agent(self, talk: Talk, row: dict, at: float) -> None:
+        talk.beat(at)
+        if not talk.turns:
+            talk.begin(at, False)
+        turn, message = talk.turns[-1], row.get('message') or {}
+        if turn.end and not message.get('stop_reason') == 'end_turn':
+            turn.end = 0.0
+        done = message.get('stop_reason') == 'end_turn'
+        for part in message.get('content') or []:
+            if not isinstance(part, dict):
+                continue
+            if part.get('type') == 'text' and part['text'].strip():
+                turn.said = part['text'].strip()
+                turn.files += mentioned(turn.said)
+            elif part.get('type') == 'tool_use':
+                name, given = part.get('name', ''), part.get('input') or {}
+                if name.endswith('__wrap_up'):
+                    turn.recorded, turn.sure, done = True, True, True
+                    turn.ask, turn.recap = given.get('ask') or '', given.get('recap') or ''
+                    turn.options = [x.get('label', '') for x in given.get('actions') or [] if isinstance(x, dict)]
+                elif name in ('AskUserQuestion', 'ExitPlanMode'):
+                    first = (given.get('questions') or [{}])[0] if name == 'AskUserQuestion' else {}
+                    turn.recorded, turn.sure, done = True, True, True
+                    turn.ask = first.get('question') or 'plan'
+                    turn.options = [x.get('label', '') for x in first.get('options') or [] if isinstance(x, dict)]
+                    talk.pending[part.get('id')] = True
+                elif name == 'SendUserFile':
+                    turn.files += [str(x) for x in given.get('files') or [] if str(x).lower().endswith(MEDIA)]
+        if done:
+            talk.finish(at)
+
+
+def born(path: str) -> float:
+    state = os.stat(path)
+    return getattr(state, 'st_birthtime', state.st_mtime)
+
+
+def describe(path: str) -> str:
+    try:
+        with open(path[:-6] + '.meta.json') as file:
+            return json.load(file).get('description', '')
+    except (OSError, ValueError):
+        return ''
+
+
+def origin(row: dict):
+    for name in ('turnOrigin', 'origin'):
+        one = row.get(name)
+        if one:
+            return one.get('kind') if isinstance(one, dict) else one
+    return None
+
+
+class Codex(Tool):
+    tool = 'Codex'
+
+    def __init__(self, root: str) -> None:
+        self.root, self.files, self.other = root, {}, set()
+        self.home = os.environ.get('CODEX_HOME') or os.path.expanduser('~/.codex')
+
+    def read(self, talks: dict) -> None:
+        for path in glob.glob(self.home + '/sessions/**/*.jsonl', recursive=True) + glob.glob(self.home + '/archived_sessions/*.jsonl'):
+            if path in self.files or path in self.other:
+                continue
+            with open(path, 'rb') as file:
+                first = file.readline()
+            if not first.endswith(b'\n'):
+                continue
+            try:
+                meta = json.loads(first)['payload']
+                inside(meta.get('cwd') or '', self.root)
+            except (ValueError, KeyError, TypeError, AttributeError):
+                self.bad += 1
+                meta = {}
+            if not inside(meta.get('cwd') or '', self.root):
+                self.other.add(path)
+                continue
+            key = str(meta.get('id') or os.path.basename(path)[:-6])
+            talk = Talk(key, self.tool, cwd=meta['cwd'], parent=parent_of(meta.get('source')), terminal=meta.get('source') == 'cli')
+            self.files[path] = (Lines(path), talk)
+        for path, (lines, talk) in self.files.items():
+            if os.path.exists(path):
+                for raw in lines:
+                    self.safely(self.line, talk, raw)
+            if talk.turns:
+                talks[talk.key] = talk
+        self.titles(talks)
+
+    def line(self, talk: Talk, raw: bytes) -> None:
+        if len(raw) > 4_000_000:
+            return  # a picture inside the record
+        try:
+            row = json.loads(raw)
+        except ValueError:
+            return
+        at, part = when(row.get('timestamp')), row.get('payload') or {}
+        kind = part.get('type')
+        if not at or row.get('type') == 'session_meta':
+            return
+        if kind == 'task_started':
+            talk.begin(at, not talk.parent)
+        elif kind == 'user_message':
+            talk.hear(at, part.get('message', ''))
+            talk.name(part.get('message', ''), 1 if not talk.title else 0)
+        elif kind == 'task_complete' and talk.turns:
+            turn = talk.turns[-1]
+            turn.said = part.get('last_agent_message') or turn.said
+            turn.files += mentioned(turn.said)
+            talk.finish(at)
+        elif kind == 'turn_aborted' and talk.turns:
+            talk.turns[-1].recorded = True
+            talk.finish(at)
+        elif kind in ('function_call', 'custom_tool_call') and 'request_user_input' in str(part.get('name')) and talk.turns:
+            try:
+                first = (json.loads(part.get('arguments') or part.get('input') or '{}').get('questions') or [{}])[0]
+            except (ValueError, AttributeError):
+                first = {}
+            turn = talk.turns[-1]
+            turn.recorded, turn.sure, turn.ask = True, True, first.get('question') or first.get('title') or ''
+            turn.options = [x if isinstance(x, str) else x.get('label', '') for x in first.get('options') or []]
+            turn.end = at
+            talk.pending[part.get('call_id')] = True
+        elif kind in ('function_call_output', 'custom_tool_call_output') and talk.pending.pop(part.get('call_id'), None):
+            talk.turns.append(Turn(at, True))
+        if talk.turns:
+            talk.beat(at)
+
+    def titles(self, talks: dict) -> None:
+        try:
+            with open(self.home + '/session_index.jsonl') as file:
+                for line in file:
+                    row = json.loads(line)
+                    if row.get('id') in talks:
+                        talks[row['id']].name(row.get('thread_name', ''), 2)
+        except (OSError, ValueError):
+            pass
+
+
+def parent_of(source) -> str:
+    if isinstance(source, dict):
+        for name, value in source.items():
+            if name == 'parent_thread_id':
+                return str(value)
+            found = parent_of(value)
+            if found:
+                return found
+    return ''
+
+
+class Antigravity(Tool):
+    tool = 'Antigravity'
+
+    def __init__(self, root: str) -> None:
+        self.root, self.files = root, {}
+        self.home = os.path.expanduser('~/.gemini/antigravity')
+
+    def read(self, talks: dict) -> None:
+        for key, title, places, parent in self.known():
+            path = f'{self.home}/brain/{key}/.system_generated/logs/transcript.jsonl'
+            if not os.path.exists(path):
+                continue
+            if path not in self.files:
+                if not any(inside(one, self.root) for one in places):
+                    continue
+                self.files[path] = (Lines(path), Talk(key, self.tool, cwd=places[0], parent=parent))
+            lines, talk = self.files[path]
+            talk.name(title, 2)
+            for raw in lines:
+                self.safely(lambda: self.line(talk, json.loads(raw)))
+            if talk.turns:
+                talks[key] = talk
+
+    def known(self) -> list:
+        path = self.home + '/conversation_summaries.db'
+        if not os.path.exists(path):
+            return []
+        try:
+            db = sqlite3.connect(f'file:{urllib.parse.quote(path)}?mode=ro', uri=True, timeout=1)
+            try:
+                rows = db.execute('SELECT conversation_id, title, workspace_uris, parent_conversation_id FROM conversation_summaries').fetchall()
+            finally:
+                db.close()
+        except sqlite3.Error:
+            return []
+        out = []
+        for key, title, places, parent in rows:
+            found = [urllib.parse.unquote(one) for one in re.findall(r'file://(/[^"\',\]\s]*)', places or '')]
+            out.append((key, title or '', [one.rstrip('/') for one in found], parent or ''))
+        return out
+
+    def line(self, talk: Talk, row: dict) -> None:
+        at = when(row.get('created_at'))
+        if not at:
+            return
+        if row.get('type') == 'USER_INPUT':
+            talk.begin(at, True)
+            talk.hear(at, row.get('content') if isinstance(row.get('content'), str) else '')
+        elif row.get('type') == 'PLANNER_RESPONSE' and talk.turns:
+            turn = talk.turns[-1]
+            if row.get('content'):
+                turn.said = row['content'].strip()
+                turn.files += mentioned(turn.said)
+            if row.get('tool_calls'):
+                turn.end = 0.0
+            elif row.get('status') == 'DONE':
+                talk.finish(at)
+        if talk.turns:
+            talk.beat(at)
+
+
+class Reader:
+    """The records of one project, from every tool."""
+
+    def __init__(self, root: str) -> None:
+        self.root, self.talks, self.problems = root, {}, {}
+        self.tools = [Claude(root), Codex(root), Antigravity(root)]
+
+    def refresh(self) -> dict:
+        for one in self.tools:
+            try:
+                one.read(self.talks)
+                said = one.trouble()
+                if said:
+                    self.problems[one.tool] = said
+                else:
+                    self.problems.pop(one.tool, None)
+            except Exception as error:  # one tool's changed format must not hide the others
+                self.problems[one.tool] = f'{type(error).__name__}: {error}'
+        return self.talks
