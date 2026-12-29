@@ -21,6 +21,7 @@ import mimetypes
 import os
 import re
 import signal
+import socketserver
 import subprocess
 import sys
 import threading
@@ -177,8 +178,11 @@ class Handler(BaseHTTPRequestHandler):
         self.send(200, b'{}')
 
 
+DIRECT = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # never through a proxy: it is this computer
+
+
 def ask(path: str, port: int, timeout: float = 90):
-    with urllib.request.urlopen(f'http://127.0.0.1:{port}{path}', timeout=timeout) as answer:
+    with DIRECT.open(f'http://127.0.0.1:{port}{path}', timeout=timeout) as answer:
         return json.load(answer)
 
 
@@ -199,12 +203,15 @@ def start() -> int:
     stop()
     os.makedirs(HOME, mode=0o700, exist_ok=True)
     with open(os.path.join(HOME, 'log.txt'), 'ab') as log:
-        subprocess.Popen([sys.executable, os.path.realpath(__file__), 'serve'], stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
-    for _ in range(60):
+        program = subprocess.Popen([sys.executable, os.path.realpath(__file__), 'serve'], stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+    until = time.time() + 20
+    while time.time() < until:
         time.sleep(0.1)
         port = running()
         if port:
             return port
+        if program.poll() is not None:
+            break
     sys.exit(f'The local program did not start. Its messages are in {HOME}/log.txt')
 
 
@@ -219,10 +226,17 @@ def stop() -> bool:
     return False
 
 
+class Server(ThreadingHTTPServer):
+    def server_bind(self) -> None:
+        """Without the look-up of this computer's name that Python does here: it can take many seconds, and nothing uses it."""
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
 def serve() -> None:
     for port in [int(os.environ.get('PROJECT_STATUS_PORT') or PORT), 0]:
         try:
-            server = ThreadingHTTPServer(('127.0.0.1', port), Handler)
+            server = Server(('127.0.0.1', port), Handler)
             break
         except OSError:
             continue

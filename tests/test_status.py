@@ -155,6 +155,17 @@ class Whole(unittest.TestCase):
             if os.path.exists(self.root + '/out/b.txt'): os.remove(self.root + '/out/b.txt')
             os.remove(f'{self.home}/.ps/notes/{self.p}.json')
 
+    def test_it_starts_where_names_are_looked_up_slowly_or_a_proxy_is_set(self):
+        with tempfile.TemporaryDirectory() as d:
+            with open(d + '/sitecustomize.py', 'w') as f: f.write('import socket, time\nsocket.getfqdn = lambda *a: time.sleep(30)\n')
+            for extra in ({'PYTHONPATH': d}, {'http_proxy': 'http://127.0.0.1:9', 'no_proxy': ''}):
+                env = {**self.env, 'PROJECT_STATUS_HOME': f'{d}/{len(extra)}', **extra}
+                go = lambda what: subprocess.run([sys.executable, SCRIPTS + '/status.py', what, self.root], env=env, capture_output=True, text=True, timeout=40)
+                try:
+                    done = go('open'); self.assertIn('http://127.0.0.1:', done.stdout, done.stderr)
+                finally:
+                    go('stop')
+
     def test_an_update_replaces_the_program_that_still_runs(self):
         import shutil
         with tempfile.TemporaryDirectory() as d:
