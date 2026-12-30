@@ -13,6 +13,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import time
 
 from board import HOME, id_of, load, notes_of, save
@@ -37,6 +38,24 @@ def git(root: str, *args: str, ok=(0,)) -> str:
     if done.returncode not in ok:
         raise Refused(done.stderr.decode(errors='replace').strip() or f'git {args[0]} failed')
     return done.stdout.decode(errors='replace')
+
+
+def drop(path: str) -> None:
+    if os.name != 'nt':
+        return shutil.rmtree(path, ignore_errors=True)
+    if not os.path.lexists(path):
+        return
+    def writable(act, target, _):
+        try:
+            if not os.path.islink(target):
+                os.chmod(target, 0o700)
+            act(target)
+        except OSError:
+            pass
+    try:
+        shutil.rmtree(path, **({'onexc': writable} if sys.version_info >= (3, 12) else {'onerror': writable}))
+    except OSError:
+        pass
 
 
 def private(path: str) -> bool:
@@ -184,9 +203,9 @@ class Change:
         base = os.path.join(HOME, 'copies')
         for old in os.listdir(base) if os.path.isdir(base) else []:
             if time.time() - os.path.getmtime(os.path.join(base, old)) > 86400:
-                shutil.rmtree(os.path.join(base, old), ignore_errors=True)
+                drop(os.path.join(base, old))
         home = os.path.join(base, f'{id_of(self.root)}-{self.id}')
-        shutil.rmtree(home, ignore_errors=True)
+        drop(home)
         os.makedirs(home, mode=0o700)
         os.makedirs(os.path.join(home, 'scratch'))
         left = []
@@ -197,7 +216,7 @@ class Change:
                 continue
             git(self.root, 'clone', '-q', '--shared', '--no-checkout', self.root, to)
             git(to, 'remote', 'remove', 'origin')
-            git(to, '-c', 'advice.detachedHead=false', '-c', 'core.hooksPath=/dev/null', 'checkout', '-q', at)
+            git(to, '-c', 'advice.detachedHead=false', '-c', f'core.hooksPath={os.devnull}', 'checkout', '-q', at)
             for path in git(to, 'ls-files', '-z').split('\0'):
                 if path and private(path) and os.path.lexists(os.path.join(to, path)):
                     os.remove(os.path.join(to, path))
@@ -362,14 +381,14 @@ def write(root: str, ref: str, given: dict) -> dict:
         'total': {'files': len(change.files), 'add': sum(one['add'] for one in change.files), 'del': sum(one['del'] for one in change.files)},
     }
     fresh = home + '.new'
-    shutil.rmtree(fresh, ignore_errors=True)
+    drop(fresh)
     os.makedirs(fresh, mode=0o700)
     page['shots'] = []
     for n, path in enumerate(shots):
         name = f'{n}{os.path.splitext(path)[1].lower()}'
         shutil.copyfile(path, os.path.join(fresh, name))
         page['shots'].append(name)
-    shutil.rmtree(home, ignore_errors=True)
+    drop(home)
     os.replace(fresh, home)
     save(home + '.json', page)
     return page

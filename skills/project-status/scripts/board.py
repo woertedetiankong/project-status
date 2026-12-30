@@ -18,10 +18,11 @@ import time
 
 try:
     import fcntl
-except ImportError:  # Windows: nothing is locked there yet, so two programs that save at the same moment can undo each other
+except ImportError:
     fcntl = None
+    import msvcrt
 
-from records import GAP, Reader, forget, inside, papers, recall, remember, when
+from records import GAP, Reader, clean, forget, inside, papers, recall, remember, when
 
 HOME = os.environ.get('PROJECT_STATUS_HOME') or os.path.expanduser('~/.project-status')
 ASKING = 3 * 60  # seconds a call may wait to start before the page says that it may need a permission
@@ -33,10 +34,10 @@ EMPTY = {'rows': [], 'talks': {}, 'names': {}, 'asks': {}, 'extra': [], 'done': 
 def root_of(path: str) -> str:
     path = os.path.realpath(os.path.expanduser(path))
     try:
-        top = subprocess.run(['git', '-C', path, 'rev-parse', '--show-toplevel'], capture_output=True, text=True, timeout=5)
+        top = subprocess.run(['git', '-C', path, 'rev-parse', '--show-toplevel'], capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=5)
     except (OSError, subprocess.SubprocessError):
         return path
-    return top.stdout.strip() if top.returncode == 0 and top.stdout.strip() else path
+    return os.path.realpath(top.stdout.strip()) if top.returncode == 0 and top.stdout.strip() else path
 
 
 def id_of(root: str) -> str:
@@ -45,7 +46,7 @@ def id_of(root: str) -> str:
 
 def load(path: str, empty):
     try:
-        with open(path) as file:
+        with open(path, encoding='utf-8') as file:
             return json.load(file)
     except (OSError, ValueError):
         return empty
@@ -54,8 +55,16 @@ def load(path: str, empty):
 def save(path: str, value) -> None:
     os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
     fresh = f'{path}.{os.getpid()}.{threading.get_ident()}'
-    with open(os.open(fresh, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), 'w') as file:
+    with open(os.open(fresh, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), 'w', encoding='utf-8') as file:
         json.dump(value, file, ensure_ascii=False, indent=1)
+    for _ in range(10):
+        try:
+            os.replace(fresh, path)
+            return
+        except PermissionError:
+            if os.name != 'nt':
+                raise
+            time.sleep(0.02)
     os.replace(fresh, path)
 
 
@@ -72,10 +81,23 @@ def alone(project: str):
     """One at a time changes a project's notes: the page's buttons and an AI's command are different programs."""
     path = notes_path(project) + '.lock'
     os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
-    with open(os.open(path, os.O_WRONLY | os.O_CREAT, 0o600), 'w') as file:
+    with open(os.open(path, os.O_RDWR | os.O_CREAT, 0o600), 'r+b') as file:
         if fcntl:
             fcntl.flock(file, fcntl.LOCK_EX)  # let go when the file is closed, also if the program dies
-        yield
+            yield
+        else:
+            while True:
+                try:
+                    file.seek(0)
+                    msvcrt.locking(file.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError:
+                    time.sleep(0.05)
+            try:
+                yield
+            finally:
+                file.seek(0)
+                msvcrt.locking(file.fileno(), msvcrt.LK_UNLCK, 1)
 
 
 def kept_path(project: str) -> str:
@@ -171,11 +193,11 @@ class Board:
 
     def file(self, said: str, cwd: str) -> str:
         """The real path of a picture a message names, or '' if it is not in this project."""
-        if (said, cwd) not in self.found or not os.path.exists(self.found[said, cwd] or '/'):
+        if (said, cwd) not in self.found or (self.found[said, cwd] and not os.path.exists(self.found[said, cwd])):
             tries = [said] if os.path.isabs(said) else [os.path.join(cwd or self.root, said), os.path.join(self.root, said)]
             if not os.path.isabs(said) and '..' not in said:
                 safe = glob.escape(said)
-                tries += glob.glob(f'{glob.escape(self.root)}/*/{safe}') + glob.glob(f'{glob.escape(self.root)}/*/*/{safe}')
+                tries += glob.glob(os.path.join(glob.escape(self.root), '*', safe)) + glob.glob(os.path.join(glob.escape(self.root), '*', '*', safe))
             real = [os.path.realpath(one) for one in tries if os.path.isfile(one)]
             self.found[said, cwd] = next((one for one in real if inside(one, self.root)), '')
         return self.found[said, cwd]
@@ -211,7 +233,7 @@ class Board:
         """What was read of a large project, for the next start. What nobody used for 30 days goes."""
         remember(self.reader, kept_path(self.id))
         self.kept_at = time.time()
-        for path in glob.glob(glob.escape(os.path.join(HOME, 'read')) + '/*'):
+        for path in glob.glob(os.path.join(glob.escape(os.path.join(HOME, 'read')), '*')):
             if os.path.exists(path) and self.kept_at - os.path.getmtime(path) > 30 * 86400:
                 forget(path)
 
@@ -323,7 +345,10 @@ class Board:
 def again(talk, root: str) -> str:
     if not talk.terminal:
         return ''
-    if talk.tool == 'Claude Code' and talk.began and talk.began != root:
+    if talk.tool == 'Claude Code' and talk.began and clean(talk.began) != clean(root):
+        if os.name == 'nt':
+            quoted = talk.began.replace("'", "''")
+            return f"cd '{quoted}'; claude --resume {talk.key}"
         return f'cd {shlex.quote(talk.began)} && claude --resume {talk.key}'
     return {'Claude Code': 'claude --resume ', 'Codex': 'codex resume '}.get(talk.tool, '') + talk.key
 

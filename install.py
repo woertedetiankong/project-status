@@ -12,16 +12,19 @@ import sys
 SOURCE = os.path.join(os.path.dirname(os.path.realpath(__file__)), 'skills', 'project-status')
 HOME = os.path.expanduser('~')
 TOOLS = {  # the tool, a folder that shows it is used here, where it looks for personal skills
-    'Claude Code': (os.environ.get('CLAUDE_CONFIG_DIR') or HOME + '/.claude', 'skills'),
-    'Codex': (os.environ.get('CODEX_HOME') or HOME + '/.codex', 'skills'),
-    'Antigravity': (HOME + '/.gemini/config', 'skills'),
+    'Claude Code': (os.environ.get('CLAUDE_CONFIG_DIR') or os.path.join(HOME, '.claude'), 'skills'),
+    'Codex': (os.environ.get('CODEX_HOME') or os.path.join(HOME, '.codex'), 'skills'),
+    'Antigravity': (os.path.join(HOME, '.gemini', 'config'), 'skills'),
 }
 
 
 def main() -> None:
+    if hasattr(sys.stdout, 'reconfigure'):
+        sys.stdout.reconfigure(encoding='utf-8', errors='replace')
     remove, found, done = '--remove' in sys.argv, False, False
     for tool, (home, skills) in TOOLS.items():
-        if not os.path.isdir(home):
+        present = os.path.isdir(home) or (tool == 'Antigravity' and os.path.isdir(os.path.join(HOME, '.gemini', 'antigravity')))
+        if not present:
             continue
         found = True
         target = os.path.join(home, skills, 'project-status')

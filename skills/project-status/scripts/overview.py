@@ -42,7 +42,7 @@ def tracked(root: str) -> list:
         out = []
         for here, inner, names in os.walk(root):
             inner[:] = [one for one in inner if not one.startswith('.') and one not in ('node_modules', '__pycache__', 'venv', 'dist', 'build')]
-            out += [os.path.relpath(os.path.join(here, name), root) for name in names]
+            out += [os.path.relpath(os.path.join(here, name), root).replace(os.sep, '/') for name in names]
             if len(out) > 20000:
                 break
         return out

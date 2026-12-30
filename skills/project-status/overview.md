@@ -14,7 +14,7 @@ The top of the page: where the project is, what it can do, how far the person's 
 
    **Updating** an overview that exists: read only what `changed_since` marks as `later` or `open`, and send only the entries that changed. Everything else is kept.
 
-3. Save it, together with other notes or alone. No file is needed; inside the JSON write an apostrophe as `\u0027`:
+3. Save it, together with other notes or alone. No file is needed; on Windows use `python` and pipe the JSON on standard input (without the last argument), otherwise inside single quotes write an apostrophe as `\u0027`:
 
    `python3 "SKILL_DIR/scripts/status.py" note . '{"about": {...}}'`
 

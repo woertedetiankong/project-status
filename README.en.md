@@ -15,7 +15,7 @@ Python 3.9 or later, nothing else.
 ```bash
 git clone https://github.com/woertedetiankong/project-status
 cd project-status
-python3 install.py            # into every one of Claude Code, Codex and Antigravity found here; also updates
+python3 install.py            # into every one of Claude Code, Codex and Antigravity found here; also updates (use python on Windows)
 python3 install.py --remove   # takes it out again
 ```
 
@@ -54,7 +54,7 @@ This needs git. The AI reads code and runs the project in copies, so it takes lo
 
 ## Known limits
 
-- Used for real on macOS only. The automatic tests also run on Linux. Windows has not been tried.
+- Used for real on macOS only. The automatic tests run on macOS, Linux and Windows.
 - The whole flow has been tried in Claude Code only. The records of Codex and Antigravity are read, but the skill has not been run inside them yet.
 - A Claude Code conversation opened in a folder above the project counts only if at least a quarter of it took place inside the project, and not if it has been untouched for 120 days.
 - None of the three tools documents its record format, so an update can break reading. The page says which tool is missing; the others go on.

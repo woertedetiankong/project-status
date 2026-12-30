@@ -3,7 +3,7 @@ import copy, http.client, json, os, subprocess, sys, tempfile, unittest
 
 SCRIPTS = os.path.join(os.path.dirname(os.path.realpath(__file__)), '../skills/project-status/scripts')
 HOME = tempfile.TemporaryDirectory()
-ENV = {**os.environ, 'HOME': HOME.name, 'GIT_CONFIG_GLOBAL': '/dev/null', 'PROJECT_STATUS_HOME': HOME.name + '/.ps', 'PROJECT_STATUS_NO_BROWSER': '1', 'PROJECT_STATUS_PORT': '0',
+ENV = {**os.environ, 'HOME': HOME.name, 'USERPROFILE': HOME.name, 'GIT_CONFIG_GLOBAL': os.devnull, 'PROJECT_STATUS_HOME': os.path.join(HOME.name, '.ps'), 'PROJECT_STATUS_NO_BROWSER': '1', 'PROJECT_STATUS_PORT': '0',
        **{f'GIT_{who}_{what}': 'a@b.c' for who in ('AUTHOR', 'COMMITTER') for what in ('NAME', 'EMAIL')}}
 
 PAGE = {'title': 'New door', 'why': 'It opens.', 'shows': [{'name': 'Door', 'before': 'shut', 'after': 'open', 'checked': 'run', 'how': 'opened it'}],
@@ -24,7 +24,7 @@ class Case(unittest.TestCase):
 
     @classmethod
     def git(cls, *args):
-        return subprocess.run(['git', '-C', cls.root, *args], env=ENV, check=True, capture_output=True, text=True).stdout.strip()
+        return subprocess.run(['git', '-C', cls.root, *args], env=ENV, check=True, capture_output=True, text=True, encoding='utf-8').stdout.strip()
 
     @classmethod
     def put(cls, path, body):
@@ -36,7 +36,7 @@ class Case(unittest.TestCase):
         cls.git('add', '-A'); cls.git('commit', '-q', '-m', title); return cls.git('rev-parse', 'HEAD')
 
     def run_(self, *args):
-        return subprocess.run([sys.executable, SCRIPTS + '/status.py', *args], env=ENV, capture_output=True, text=True, timeout=60)
+        return subprocess.run([sys.executable, os.path.join(SCRIPTS, 'status.py'), *args], env=ENV, capture_output=True, text=True, encoding='utf-8', timeout=60)
 
     def facts(self, *ref):
         done = self.run_('change', self.root, *ref); self.assertEqual(done.returncode, 0, done.stderr); return json.loads(done.stdout)
@@ -68,12 +68,13 @@ class Reading(Case):
 
 class Settings(Case):
     def test_the_persons_git_settings_change_nothing(self):
-        self.put('door.py', 'a = 9\n'); self.put('say "hi".py', 'q = 1\n'); self.keep('quotes'); self.put('say "hi".py', 'q = 2\n'); self.put('door.py', 'a = 8\n')
-        for name, value in (('diff.noprefix', 'true'), ('diff.mnemonicPrefix', 'true'), ('color.ui', 'always'), ('color.diff', 'always'), ('diff.external', 'false')): self.git('config', name, value)
+        name = 'say hi.py' if os.name == 'nt' else 'say "hi".py'
+        self.put('door.py', 'a = 9\n'); self.put(name, 'q = 1\n'); self.keep('quotes'); self.put(name, 'q = 2\n'); self.put('door.py', 'a = 8\n')
+        for setting, value in (('diff.noprefix', 'true'), ('diff.mnemonicPrefix', 'true'), ('color.ui', 'always'), ('color.diff', 'always'), ('diff.external', 'false')): self.git('config', setting, value)
         done = self.run_('page', self.root, 'uncommitted', json.dumps({**PAGE, 'watch': []})); self.assertEqual(done.returncode, 0, done.stderr)
         key = done.stdout.strip().split('p=')[1]
-        with open(f"{HOME.name}/.ps/changes/{key.split('&')[0]}/{key.split('c=')[1]}.json") as f: patches = {o['path']: o['patch'] for o in json.load(f)['files']}
-        self.assertEqual(patches, {'door.py': '@@ -1 +1 @@\n-a = 9\n+a = 8\n', 'say "hi".py': '@@ -1 +1 @@\n-q = 1\n+q = 2\n'}); self.run_('stop')
+        with open(os.path.join(HOME.name, '.ps', 'changes', key.split('&')[0], key.split('c=')[1] + '.json'), encoding='utf-8') as f: patches = {o['path']: o['patch'] for o in json.load(f)['files']}
+        self.assertEqual(patches, {'door.py': '@@ -1 +1 @@\n-a = 9\n+a = 8\n', name: '@@ -1 +1 @@\n-q = 1\n+q = 2\n'}); self.run_('stop')
 
     def test_committed_keys_are_not_in_the_copies_and_git_is_left_alone(self):
         self.put('app/.env', 'KEY=1\n'); self.put('app/.env.example', 'KEY=\n'); self.put('secrets.py', 's = 1\n'); self.keep('keys'); self.put('hall.py', 'import door, os\n'); os.utime(self.root + '/door.py', (1, 1))
@@ -111,7 +112,7 @@ class Writing(Case):
 
     def test_a_page_keeps_the_facts_from_git(self):
         done = self.run_('page', self.root, self.second, json.dumps({**PAGE, 'shows': [{**PAGE['shows'][0], 'after_pics': ['pic.png']}]})); self.assertEqual(done.returncode, 0, done.stderr)
-        with open(f"{HOME.name}/.ps/changes/{done.stdout.split('p=')[1].split('&')[0]}/{self.second[:9]}.json") as f: page = json.load(f)
+        with open(os.path.join(HOME.name, '.ps', 'changes', done.stdout.split('p=')[1].split('&')[0], self.second[:9] + '.json'), encoding='utf-8') as f: page = json.load(f)
         self.assertEqual([b['state'] for b in page['blocks']], ['changed', 'reached', 'same']); self.assertEqual(page['watch'][0]['code'][0]['text'], 'b = 5\nc = 3'); self.assertIn('+b = 5', next(o['patch'] for o in page['files'] if o['path'] == 'door.py'))
         self.assertEqual({o['path']: (o['was'], o['binary']) for o in page['files']}, {'door.py': (None, False), '新 名字.txt': ('old name.txt', False), 'gone.txt': (None, False), 'pic.png': (None, True)})
         port, key = int(done.stdout.split(':')[2].split('/')[0]), done.stdout.strip().split('?')[1]
@@ -122,6 +123,9 @@ class Writing(Case):
 
 
 def tearDownModule():
+    sys.path.insert(0, SCRIPTS)
+    from change import drop
+    drop(HOME.name)
     HOME.cleanup()
 
 

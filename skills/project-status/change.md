@@ -25,7 +25,7 @@ The program takes from git everything that can be counted or quoted. You find ou
 
    `python3 "SKILL_DIR/scripts/status.py" page . <ref> '<json>'`
 
-   Give the same `ref` as in step 1 (`uncommitted` if it was left out and `after` is not a commit). No file is needed; inside the JSON write an apostrophe as `\u0027`. "Not saved" names what to correct.
+   Give the same `ref` as in step 1 (`uncommitted` if it was left out and `after` is not a commit). No file is needed; on Windows use `python` and pipe the JSON on standard input (without the last argument), otherwise inside single quotes write an apostrophe as `\u0027`. "Not saved" names what to correct.
 
 5. Answer in a few lines, in the person's language: what is different, the one or two things to look at first, and what was not checked. Whether to keep the change is their decision: do not commit, merge or undo anything.
 

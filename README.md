@@ -21,7 +21,7 @@
 ```bash
 git clone https://github.com/woertedetiankong/project-status
 cd project-status
-python3 install.py            # 装进这台电脑上的 Claude Code、Codex、Antigravity，更新也用这条
+python3 install.py            # 装进这台电脑上的 Claude Code、Codex、Antigravity，更新也用这条（Windows 用 python）
 python3 install.py --remove   # 移除
 ```
 
@@ -55,7 +55,7 @@ python3 install.py --remove   # 移除
 
 ## 已经知道的不足
 
-- 只在 macOS 上实际用过。自动测试也在 Linux 上跑，Windows 没有试过。
+- 只在 macOS 上实际用过。自动测试在 macOS、Linux 和 Windows 上都会跑。
 - 完整流程只在 Claude Code 里试过。Codex 和 Antigravity 的记录能读，但还没有在它们里面用过这个 skill。
 - 在项目的上级文件夹里开的 Claude Code 对话，至少四分之一在这个项目里进行才会算进来，120 天没动过的不算。
 - 三家的记录格式都不是公开的约定，更新后可能读不出来。坏了一家，页面会说明，另外两家照常。

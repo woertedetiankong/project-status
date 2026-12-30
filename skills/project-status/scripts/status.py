@@ -17,10 +17,12 @@ Claude Code, Codex and Antigravity, and the project's git. What it writes is in 
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import mimetypes
 import os
 import re
+import secrets
 import signal
 import socketserver
 import subprocess
@@ -35,7 +37,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HERE)
-from board import HOME, Board, id_of, inside, load, merge, notes_of, root_of, save  # noqa: E402
+from board import HOME, Board, clean, id_of, inside, load, merge, notes_of, root_of, save  # noqa: E402
 from change import Change, Refused, page_of, pages, shot, write  # noqa: E402
 from overview import uncovered  # noqa: E402
 
@@ -189,6 +191,18 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(403, b'{}')
         body = self.rfile.read(size)
         url = urllib.parse.urlsplit(self.path)
+        if url.path == '/api/stop':
+            try:
+                said = json.loads(body)
+                assert isinstance(said, dict)
+            except (ValueError, AssertionError):
+                return self.send(400, b'{}')
+            token = getattr(self.server, 'stop_token', '')
+            if not token or not hmac.compare_digest(str(said.get('stop', '')), token):
+                return self.send(403, b'{}')
+            self.send(200, b'{}')
+            threading.Thread(target=self.server.shutdown, daemon=True).start()
+            return
         board = self.board(urllib.parse.parse_qs(url.query))
         if board is None or url.path != '/api/done':
             return self.send(404, b'{}')
@@ -227,8 +241,9 @@ def start() -> int:
         return port
     stop()
     os.makedirs(HOME, mode=0o700, exist_ok=True)
+    extra = {'creationflags': subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == 'nt' else {'start_new_session': True}
     with open(os.path.join(HOME, 'log.txt'), 'ab') as log:
-        program = subprocess.Popen([sys.executable, os.path.realpath(__file__), 'serve'], stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+        program = subprocess.Popen([sys.executable, os.path.realpath(__file__), 'serve'], stdin=subprocess.DEVNULL, stdout=log, stderr=log, **extra)
     until = time.time() + 20
     while time.time() < until:
         time.sleep(0.1)
@@ -237,18 +252,36 @@ def start() -> int:
             return port
         if program.poll() is not None:
             break
-    sys.exit(f'The local program did not start. Its messages are in {HOME}/log.txt')
+    sys.exit(f"The local program did not start. Its messages are in {os.path.join(HOME, 'log.txt')}")
 
 
 def stop() -> bool:
-    port, pid = running(True), load(SERVER, {}).get('pid')
-    if port and pid:
-        os.kill(pid, signal.SIGTERM)
+    port, info = running(True), load(SERVER, {})
+    pid, token = info.get('pid'), info.get('stop')
+    if not port:
+        return False
+    if token:
+        try:
+            req = urllib.request.Request(f'http://127.0.0.1:{port}/api/stop', data=json.dumps({'stop': token}).encode(),
+                                         headers={'X-Project-Status': '1'}, method='POST')
+            with DIRECT.open(req, timeout=2):
+                pass
+        except (OSError, urllib.error.URLError):
+            pass
+        for _ in range(20):
+            if not running(True):
+                return True
+            time.sleep(0.1)
+    if pid:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
         for _ in range(30):
             if not running(True):
                 return True
             time.sleep(0.1)
-    return False
+    return not running(True)
 
 
 class Server(ThreadingHTTPServer):
@@ -268,7 +301,8 @@ def serve() -> None:
     else:
         sys.exit('No free port.')
     server.daemon_threads = True
-    save(SERVER, {'port': server.server_address[1], 'pid': os.getpid()})
+    server.stop_token = secrets.token_hex(16)
+    save(SERVER, {'port': server.server_address[1], 'pid': os.getpid(), 'stop': server.stop_token})
 
     def watch() -> None:
         while time.time() - Handler.used < IDLE:
@@ -292,6 +326,9 @@ def show(url: str) -> None:
 
 
 def main() -> None:
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        if hasattr(stream, 'reconfigure'):
+            stream.reconfigure(encoding='utf-8', errors='replace')
     what = sys.argv[1] if len(sys.argv) > 1 else 'open'
     if what in ('-h', '--help', 'help') or what not in ('open', 'all', 'brief', 'note', 'project', 'change', 'page', 'stop', 'serve'):
         return print(__doc__)
@@ -304,7 +341,7 @@ def main() -> None:
         show(f'http://127.0.0.1:{port}/')
         return print(json.dumps(ask('/api/all', port), ensure_ascii=False, indent=1))
     root = root_of(sys.argv[2] if len(sys.argv) > 2 else '.')
-    if root in ('/', os.path.expanduser('~')):
+    if os.path.dirname(root) == root or clean(root) == clean(os.path.expanduser('~')):
         sys.exit('Name the project folder: this is your whole home folder. For every project at once: status.py all')
     key, known = id_of(root), load(PROJECTS, {})
     if known.get(key) != root:

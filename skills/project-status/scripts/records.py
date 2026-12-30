@@ -101,8 +101,20 @@ def when(text) -> float:
         return 0.0
 
 
+def clean(path: str) -> str:
+    return os.path.normcase(os.path.normpath(path))
+
+
 def inside(path: str, root: str) -> bool:
-    return path == root or path.startswith(root.rstrip('/') + '/')
+    if not path or not root:
+        return False
+    path, root = clean(path), clean(root)
+    return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
+
+
+def from_uri(uri: str) -> str:
+    path = re.sub(r'^file://(?:localhost)?(?:/(?=[A-Za-z]:))?', '', urllib.parse.unquote(uri))
+    return os.path.normpath(path) if path else ''
 
 
 def mentioned(text: str) -> list:
@@ -178,34 +190,43 @@ class Claude(Tool):
         folder, top = os.path.dirname(root), os.path.expanduser('~')
         while inside(folder, top):
             self.above.append(slug(folder))
-            folder = os.path.dirname(folder)
+            parent = os.path.dirname(folder)
+            if parent == folder:
+                break
+            folder = parent
 
     def names_it(self, path: str) -> bool:
         """Whether the file has this project's path in it. A quick look, so that other work in those folders is not read line by line."""
-        at, size, sought = self.scanned.get(path, 0), os.path.getsize(path), json.dumps(self.root, ensure_ascii=False)[1:-1].encode()
+        forms = {self.root, os.path.normpath(self.root), self.root.replace('\\', '/')}
+        sought = [json.dumps(one, ensure_ascii=False)[1:-1].encode() for one in forms]
+        if os.name == 'nt':
+            sought = [one.lower() for one in sought]
+        width = max(len(one) for one in sought)
+        at, size = self.scanned.get(path, 0), os.path.getsize(path)
         if at == size:
             return False
         with open(path, 'rb') as file:
-            file.seek(max(0, at - len(sought)))
+            file.seek(max(0, at - width))
             rest = b''
             while True:
                 part = file.read(1 << 22)
                 if not part:
                     break
-                if sought in rest + part:
+                chunk = (rest + part).lower() if os.name == 'nt' else rest + part
+                if any(one in chunk for one in sought):
                     return True
-                rest = part[-len(sought):]
+                rest = part[-width:]
         self.scanned[path] = size
         return False
 
     def read_above(self, talks: dict) -> None:
         """Conversations from the folders above: one counts when at least a quarter of it took place inside the project."""
-        found = [path for one in self.above for path in glob.glob(glob.escape(one) + '/*.jsonl') + glob.glob(glob.escape(one) + '/*/subagents/**/*.jsonl', recursive=True)]
+        found = [path for one in self.above for path in glob.glob(os.path.join(glob.escape(one), '*.jsonl')) + glob.glob(os.path.join(glob.escape(one), '*', 'subagents', '**', '*.jsonl'), recursive=True)]
         for path in sorted((one for one in found if one not in self.files), key=born):
             if time.time() - os.path.getmtime(path) < 120 * 86400 and self.names_it(path):
                 self.files[path] = Lines(path)
         for path, lines in self.files.items():
-            if any(path.startswith(one + '/') for one in self.above) and os.path.exists(path):
+            if any(inside(path, one) for one in self.above) and os.path.exists(path):
                 self.one(path, lines, self.apart, True)
         for name, talk in self.apart.items():
             here, all_ = self.steps.get(name, (0, 0))
@@ -217,16 +238,18 @@ class Claude(Tool):
 
     def read(self, talks: dict) -> None:
         self.read_above(talks)
-        paths = glob.glob(self.where + '/*.jsonl') + glob.glob(self.where + '/*/subagents/**/*.jsonl', recursive=True)
+        paths = glob.glob(os.path.join(self.where, '*.jsonl')) + glob.glob(os.path.join(self.where, '*', 'subagents', '**', '*.jsonl'), recursive=True)
         for path in sorted((one for one in paths if one not in self.files), key=born):
             self.files[path] = Lines(path)
         for path, lines in self.files.items():
-            if os.path.exists(path) and not any(path.startswith(one + '/') for one in self.above):
+            if os.path.exists(path) and not any(inside(path, one) for one in self.above):
                 self.one(path, lines, talks)
 
     def one(self, path: str, lines: Lines, talks: dict, above: bool = False) -> None:
         name = os.path.basename(path)[:-6]
-        parent = path.split('/subagents/')[0].split('/')[-1] if '/subagents/' in path else ''
+        parts = os.path.normpath(path).split(os.sep)[:-1]
+        at = len(parts) - 1 - parts[::-1].index('subagents') if 'subagents' in parts else -1
+        parent = parts[at - 1] if at > 0 else ''
         talk = talks.get(name)
         for raw in lines:
             if b'"type":"user"' in raw or b'"type":"assistant"' in raw or b'-title"' in raw or b'"away_summary"' in raw or b'"type":"call-started"' in raw:
@@ -340,7 +363,7 @@ def born(path: str) -> float:
 
 def describe(path: str) -> str:
     try:
-        with open(path[:-6] + '.meta.json') as file:
+        with open(path[:-6] + '.meta.json', encoding='utf-8') as file:
             return json.load(file).get('description', '')
     except (OSError, ValueError):
         return ''
@@ -362,7 +385,7 @@ class Codex(Tool):
         self.home = os.environ.get('CODEX_HOME') or os.path.expanduser('~/.codex')
 
     def read(self, talks: dict) -> None:
-        for path in glob.glob(self.home + '/sessions/**/*.jsonl', recursive=True) + glob.glob(self.home + '/archived_sessions/*.jsonl'):
+        for path in glob.glob(os.path.join(glob.escape(self.home), 'sessions', '**', '*.jsonl'), recursive=True) + glob.glob(os.path.join(glob.escape(self.home), 'archived_sessions', '*.jsonl')):
             if path in self.files or path in self.other:
                 continue
             with open(path, 'rb') as file:
@@ -432,7 +455,7 @@ class Codex(Tool):
 
     def titles(self, talks: dict) -> None:
         try:
-            with open(self.home + '/session_index.jsonl') as file:
+            with open(os.path.join(self.home, 'session_index.jsonl'), encoding='utf-8') as file:
                 for line in file:
                     row = json.loads(line)
                     if row.get('id') in talks:
@@ -461,7 +484,7 @@ class Antigravity(Tool):
 
     def read(self, talks: dict) -> None:
         for key, title, places, parent in self.known():
-            path = f'{self.home}/brain/{key}/.system_generated/logs/transcript.jsonl'
+            path = os.path.join(self.home, 'brain', key, '.system_generated', 'logs', 'transcript.jsonl')
             if not os.path.exists(path):
                 continue
             if path not in self.files:
@@ -476,7 +499,7 @@ class Antigravity(Tool):
                 talks[key] = talk
 
     def known(self) -> list:
-        path = self.home + '/conversation_summaries.db'
+        path = os.path.join(self.home, 'conversation_summaries.db')
         if not os.path.exists(path):
             return []
         try:
@@ -489,8 +512,11 @@ class Antigravity(Tool):
             return []
         out = []
         for key, title, places, parent in rows:
-            found = [urllib.parse.unquote(one) for one in re.findall(r'file://(/[^"\',\]\s]*)', places or '')]
-            out.append((key, title or '', [one.rstrip('/') for one in found], parent or ''))
+            try:
+                uris = [one for one in json.loads(places) if isinstance(one, str) and one.startswith('file://')]
+            except (TypeError, ValueError):
+                uris = re.findall(r'file://[^"\',\]\s]+', places or '')
+            out.append((key, title or '', [from_uri(one) for one in uris if from_uri(one)], parent or ''))
         return out
 
     def line(self, talk: Talk, row: dict) -> None:
@@ -539,7 +565,7 @@ class Reader:
 
 def mark() -> str:
     """Differs when this program, Python or the places of the records differ: what was kept is then read anew."""
-    out = hashlib.sha256(repr((sys.version_info[:2], [os.environ.get(one) for one in ('HOME', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME')])).encode())
+    out = hashlib.sha256(repr((sys.version_info[:2], [os.environ.get(one) for one in ('HOME', 'USERPROFILE', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME')])).encode())
     for name in ('records.py', 'asking.py'):
         with open(os.path.join(os.path.dirname(os.path.realpath(__file__)), name), 'rb') as file:
             out.update(file.read())
