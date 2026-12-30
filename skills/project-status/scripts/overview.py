@@ -116,12 +116,16 @@ def merged(root: str, home: str, about: dict, patch: dict, talks: dict) -> dict:
     os.makedirs(home, mode=0o700, exist_ok=True)
     for full, name in copies:
         shutil.copyfile(full, os.path.join(home, name))
+    about.update(written=int(time.time()), head=head_of(root))
+    return about
+
+
+def tidy(home: str, about: dict) -> None:
+    """Takes away the pictures no feature shows any more. Only after the notes are saved: if they are refused, the page still needs the old ones."""
     used = {name for one in about['features'] for name in one['kept']}
     for name in os.listdir(home):
         if name not in used:
             os.remove(os.path.join(home, name))
-    about.update(written=int(time.time()), head=head_of(root))
-    return about
 
 
 def uncovered(root: str, about: dict) -> str:
@@ -138,6 +142,17 @@ def uncovered(root: str, about: dict) -> str:
     return f"{sum(counts.values())} files are in no feature: " + ', '.join(f'{name} {n}' for name, n in most) + '. Fine for tests, settings and shared parts; add a feature if one was forgotten.'
 
 
+def not_committed(root: str) -> list:
+    out, parts = [], git(root, 'status', '--porcelain', '-z').split('\0')
+    while parts:
+        line = parts.pop(0)
+        if len(line) > 3:
+            out.append(line[3:])
+            if line[0] in 'RC' or line[1] in 'RC':
+                parts.pop(0)  # the name it had before
+    return out
+
+
 class Since:
     """What happened in git after the overview was written. Asked for every few seconds, so worked out again only when it could differ."""
 
@@ -151,7 +166,7 @@ class Since:
         listed = pages(project)
         head = head_of(self.root)
         try:
-            open_files = [line[3:] for line in git(self.root, 'status', '--porcelain', '-z').split('\0') if len(line) > 3] if head else []
+            open_files = not_committed(self.root) if head else []
         except (Refused, OSError, subprocess.SubprocessError):
             open_files = []
         mark = (about.get('written'), head, tuple(open_files), tuple(one['at'] for one in listed))

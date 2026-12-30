@@ -113,6 +113,7 @@ class Writing(Case):
         done = self.run_('page', self.root, self.second, json.dumps({**PAGE, 'shows': [{**PAGE['shows'][0], 'after_pics': ['pic.png']}]})); self.assertEqual(done.returncode, 0, done.stderr)
         with open(f"{HOME.name}/.ps/changes/{done.stdout.split('p=')[1].split('&')[0]}/{self.second[:9]}.json") as f: page = json.load(f)
         self.assertEqual([b['state'] for b in page['blocks']], ['changed', 'reached', 'same']); self.assertEqual(page['watch'][0]['code'][0]['text'], 'b = 5\nc = 3'); self.assertIn('+b = 5', next(o['patch'] for o in page['files'] if o['path'] == 'door.py'))
+        self.assertEqual({o['path']: (o['was'], o['binary']) for o in page['files']}, {'door.py': (None, False), '新 名字.txt': ('old name.txt', False), 'gone.txt': (None, False), 'pic.png': (None, True)})
         port, key = int(done.stdout.split(':')[2].split('/')[0]), done.stdout.strip().split('?')[1]
         for path, code in ((f'/change?{key}', 200), (f'/shot?{key}&n=0', 200), (f'/shot?{key}&n=1', 404), (f'/shot?{key}&n=../0', 404), (f'/api/change?{key}x/../..', 404)):
             c = http.client.HTTPConnection('127.0.0.1', port, timeout=20); c.request('GET', path); self.assertEqual(c.getresponse().status, code, path); c.close()

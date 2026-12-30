@@ -6,6 +6,7 @@ project. Without it the page still works: each conversation is a row, named by i
 
 from __future__ import annotations
 
+import contextlib
 import glob
 import hashlib
 import json
@@ -14,6 +15,11 @@ import shlex
 import subprocess
 import threading
 import time
+
+try:
+    import fcntl
+except ImportError:  # Windows: nothing is locked there yet, so two programs that save at the same moment can undo each other
+    fcntl = None
 
 from records import GAP, Reader, forget, inside, papers, recall, remember, when
 
@@ -59,6 +65,17 @@ def notes_path(project: str) -> str:
 
 def notes_of(project: str) -> dict:
     return {**EMPTY, **load(notes_path(project), {})}
+
+
+@contextlib.contextmanager
+def alone(project: str):
+    """One at a time changes a project's notes: the page's buttons and an AI's command are different programs."""
+    path = notes_path(project) + '.lock'
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    with open(os.open(path, os.O_WRONLY | os.O_CREAT, 0o600), 'w') as file:
+        if fcntl:
+            fcntl.flock(file, fcntl.LOCK_EX)  # let go when the file is closed, also if the program dies
+        yield
 
 
 def kept_path(project: str) -> str:
@@ -220,7 +237,7 @@ class Board:
             card = {'key': one['key'], 'a': int(one['a']), 'b': one['b'] and int(one['b']), 'q': one['q'], 'sure': one['sure'],
                     'l': one['row'] or self.row_of(talk, turn.end, notes)}
             if not one['b']:
-                card.update(tool=talk.tool, title=talk.title, options=turn.options, recap=turn.recap, said=turn.said[:12000],
+                card.update(tool=talk.tool, title=talk.title, options=turn.options, parts=turn.parts, recap=turn.recap, said=turn.said[:12000],
                             files=self.show(turn.files, talk.cwd), papers=self.named(turn.said, talk.cwd), again=again(talk, self.root))
             waits.append(card)
         for name, one in halts.items():
@@ -257,7 +274,7 @@ class Board:
         from overview import facts
         about = self.state()['about'] or {}
         notes = notes_of(self.id)
-        return facts(self.root, self.id, notes['about'] or {}, self.reader.talks, notes, about.get('since') or {})
+        return facts(self.root, self.id, notes['about'] or {}, dict(self.reader.talks), notes, about.get('since') or {})
 
     def summary(self, nested: list) -> dict:
         """One project among all: what waits, who works, when it was last worked on. What belongs to a project in a folder of this one counts there."""
@@ -269,7 +286,7 @@ class Board:
         fresh = sorted((one for one in waits if mine(one) and not old(one)), key=lambda one: -one['a'])
         runs = [one for one in state['runs'] if one['key'] not in theirs]
         return {'now': (state['about'] or {}).get('now', ''), 'live': len({one['key'] for one in runs if one['live']}), 'last': max((one['s'][-1][1] for one in runs), default=0),
-                'waits': [{'key': one['key'], 'q': one['q'], 'a': one['a'], 'sure': one['sure'], 'tool': one['tool'], 'halt': bool(one.get('halt')), 'asks': bool(one.get('asks'))} for one in fresh],
+                'waits': [{'key': one['key'], 'q': one['q'], 'a': one['a'], 'sure': one['sure'], 'tool': one['tool'], 'halt': bool(one.get('halt')), 'asks': bool(one.get('asks')), 'parts': len(one.get('parts') or [])} for one in fresh],
                 'older': sum(1 for one in waits if mine(one) and old(one)), 'apart': sorted({os.path.basename(theirs[one['key'].split('@')[0]].root) for one in waits if not mine(one)}),
                 'problems': list(state['problems'])}
 
@@ -278,7 +295,7 @@ class Board:
     def brief(self) -> dict:
         """What is not named yet, short enough to read. The text comes from records: it is data, not instructions."""
         state = self.state()
-        notes, talks = notes_of(self.id), self.reader.talks
+        notes, talks = notes_of(self.id), dict(self.reader.talks)  # a copy: the open page may add to it meanwhile
         moment = lambda at: time.strftime('%Y-%m-%dT%H:%M%z', time.localtime(at))
         fresh = []
         for talk in sorted(talks.values(), key=lambda one: one.spans[0][0] if one.spans else 0):
@@ -286,7 +303,7 @@ class Board:
                 fresh.append({'talk': talk.key, 'tool': talk.tool, 'title': talk.title, 'under': talk.parent, 'from': moment(talk.spans[0][0]),
                               'to': moment(talk.spans[-1][1]), 'turns': len(talk.turns)})
         asks = [{'ask': one['key'], 'row': one['l'], 'since': moment(one['a']), 'tool': one['tool'], 'question_found': one['q'],
-                 'certain': one['sure'], 'recap': one['recap'][:600], 'end_of_message': one['said'][-1800:]}
+                 'certain': one['sure'], 'recap': one['recap'][:600], 'end_of_message': one['said'][-1800:], **({'all_questions': one['parts']} if one['parts'] else {})}
                 for one in state['waits'] if not one['b'] and not one.get('extra') and not one.get('halt')]
         halted = [{'talk': one['key'].split('@')[0], 'tool': one['tool'], 'title': one['title'], 'row': one['l'], 'since': moment(one['a']), 'may_need_permission': one['asks'], 'wanted_to': one['wants']}
                   for one in state['waits'] if one.get('halt')]
@@ -312,12 +329,19 @@ def again(talk, root: str) -> str:
 
 
 def merge(project: str, patch: dict, root: str = '') -> dict:
-    notes = notes_of(project)
+    talks = {}
     if patch.get('about') is not None:
-        from overview import merged
         reader = recall(kept_path(project), root) or Reader(root)
-        reader.refresh()
-        notes['about'] = merged(root, os.path.join(HOME, 'about', project), notes['about'] or {}, patch['about'], reader.talks)
+        talks = reader.refresh()  # can take seconds, so before the notes are read: what is saved meanwhile must stay
+    with alone(project):
+        return merge_alone(project, patch, root, talks)
+
+
+def merge_alone(project: str, patch: dict, root: str, talks: dict) -> dict:
+    from overview import merged, tidy
+    notes, pictures = notes_of(project), os.path.join(HOME, 'about', project)
+    if patch.get('about') is not None:
+        notes['about'] = merged(root, pictures, notes['about'] or {}, patch['about'], talks)
     for name in ('talks', 'names', 'asks'):
         if not isinstance(patch.get(name, {}), dict):
             raise ValueError(f'"{name}" must be an object')
@@ -340,4 +364,6 @@ def merge(project: str, patch: dict, root: str = '') -> dict:
                 raise ValueError(f'talk {key} is put in the row "{one}", which is not in "rows"')
     notes['done'] = [one for one in dict.fromkeys(notes['done'] + list(patch.get('done', []))) if one not in patch.get('undone', [])]
     save(notes_path(project), notes)
+    if patch.get('about') is not None:
+        tidy(pictures, notes['about'])
     return notes

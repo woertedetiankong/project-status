@@ -1,7 +1,8 @@
 """Does an agent's last message leave something for the person to decide? Used for tools that do not record it.
 
-`question(text)` returns (the sentence that asks, or '', whether it asks). It only looks at the last paragraph: an
-agent that needs an answer says so last, and questions higher up are mostly headings. No model is used, so it can be wrong: the page says "maybe" for these.
+`question(text)` returns (the sentence that asks, or '', whether it asks). An agent that needs an answer mostly says so in
+its last paragraph. A little higher up only a line that ends with a question to the person counts, because its options or what
+happens next may follow it; other questions there are mostly headings. No model is used, so it can be wrong: the page says "maybe" for these.
 """
 
 from __future__ import annotations
@@ -33,6 +34,13 @@ def plain(text: str) -> str:
     return re.sub(r'[*`_]{1,3}', '', text)
 
 
+ABOVE = 6  # lines before the last one in which a question still counts
+HEADING = re.compile(r'\s*(#{1,6}\s|\*\*[^*]+\*\*\s*$)')
+TO_PERSON = re.compile(
+    r'(你|要不要|是不是|能不能|可不可以|行不行|好不好|还是|哪(个|一|种|张|边)|吗[？?]|\bwhich\b|\byour?\b|, or\b|'
+    r'(^|[:：,.]\s+)(and |or |so )?(do|does|did|is|are|should|shall|would|could|can|may|will|want)\b)', re.I)
+ANSWER = re.compile(r'(不会|不用|不需要|不能|不是|没有|是的|(会|可以|能|有|对)[，。,.]|(yes|no)\b)', re.I)
+
 POLITE = re.compile(r'(还有什么|有什么)(我)?(可以|能)帮|(anything|something) else', re.I)
 
 
@@ -48,4 +56,19 @@ def question(text: str) -> tuple[str, bool]:
     for one in reversed(said):
         if STRONG.search(SETTLED.sub('', one)):
             return one, True
-    return '', False
+    asks = higher(text)
+    return asks, bool(asks)
+
+
+def higher(text: str) -> str:
+    """The question just above the end that its options, or a few closing words, follow."""
+    text = re.sub(r'```.*?(```|\Z)', '\n', text, flags=re.S)
+    lines = [(line, plain(line).strip()) for line in text.split('\n')]
+    lines = [(line, said) for line, said in lines if re.search(r'\w', said)][-ABOVE - 1:]
+    for (line, said), (_, after) in reversed(list(zip(lines, lines[1:]))):
+        if HEADING.match(line) or ANSWER.match(after) or not re.search(r'[?？][）)]*$', said):
+            continue
+        for one in reversed(SENTENCE.findall(said)):
+            if re.search(r'[?？][）)]*$', one) and TO_PERSON.search(one.strip()) and not POLITE.search(one):
+                return one.strip()
+    return ''

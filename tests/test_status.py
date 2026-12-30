@@ -30,6 +30,15 @@ class Asking(unittest.TestCase):
         self.assertTrue(question('要不要我先做原型？\n\nSources:\n- [a](https://a.b)')[1])
 
 
+    def test_a_question_above_its_options_or_above_a_few_closing_words(self):
+        for text, asks in (('都做好了。\n\n接下来你想先做哪一个？\n\n- 1. 修登录\n- 2. 优化首页', '接下来你想先做哪一个？'), ('Which one first?\n\n1. Login\n2. Speed', 'Which one first?'), ('- 要不要做英文配音版？\n\n步骤写在 README 里。', '要不要做英文配音版？'),
+                           ('**Pictures:** keep them here, or move them?\n\nThis should go out soon.', 'Pictures: keep them here, or move them?')):
+            self.assertEqual(question(text), (asks, True), text)
+        for text in ('## 你需要做什么？\n\n打开它就行。', '**你需要做什么？**\n\n打开它就行。', '1. **以后每天怎么更新？**\n   - 全自动。', '会影响你的旧数据吗？\n\n不会，只影响新订单。', '玩完只问一句：“你觉得好玩吗？”\n\n多数人说好就行。',
+                     '你想换哪张？\n\n' + '后来定了。\n\n' * 8):
+            self.assertEqual(question(text), ('', False), text)
+
+
 class Papers(unittest.TestCase):
     def test_the_files_a_message_names(self):
         from records import papers
@@ -119,6 +128,68 @@ class Together(unittest.TestCase):
                 self.assertEqual([w['q'] for w in one['waits']], ['Should I ship c?'])
                 self.assertEqual(([w['q'] for w in all_['waits']], all_['older'], all_['apart']), (['Should I ship a?'], 1, ['shop']))
                 self.assertEqual(len(big.summary([])['waits']), 2, 'alone it has both')
+
+
+class Several(unittest.TestCase):
+    def test_every_question_of_one_message_is_kept(self):
+        from unittest import mock
+        import board
+        ask = {'questions': [{'question': 'Which price?', 'options': [{'label': '5'}, {'label': '7'}]}, {'question': 'Which day?', 'options': []}]}; parts = [['Which price?', ['5', '7']], ['Which day?', []]]
+        with tempfile.TemporaryDirectory() as folder:
+            home = os.path.realpath(folder); root = home + '/shop'; os.makedirs(root); place = home + '/.claude/projects/' + ''.join(c if c.isalnum() else '-' for c in root); os.makedirs(place); os.makedirs(home + '/.codex/sessions')
+            def write(path, rows):
+                with open(path, 'w') as f: f.writelines(json.dumps(r, separators=(',', ':')) + '\n' for r in rows)
+            write(place + '/c.jsonl', [{'cwd': root, 'type': 'user', 'uuid': '1', 'timestamp': iso(900), 'message': {'content': 'go'}},
+                                       {'cwd': root, 'type': 'assistant', 'uuid': '2', 'timestamp': iso(800), 'message': {'stop_reason': 'tool_use', 'content': [{'type': 'tool_use', 'id': 'q', 'name': 'AskUserQuestion', 'input': ask}]}}])
+            write(home + '/.codex/sessions/x.jsonl', [{'timestamp': iso(900), 'type': 'session_meta', 'payload': {'id': 'x', 'cwd': root}}, {'timestamp': iso(890), 'type': 'event_msg', 'payload': {'type': 'task_started'}},
+                                                      {'timestamp': iso(700), 'type': 'response_item', 'payload': {'type': 'function_call', 'name': 'request_user_input', 'call_id': 'q', 'arguments': json.dumps(ask)}}])
+            with mock.patch.dict(os.environ, {'HOME': home, 'CLAUDE_CONFIG_DIR': home + '/.claude', 'CODEX_HOME': home + '/.codex'}), mock.patch.object(board, 'HOME', home + '/ps'):
+                one = board.Board(root); waits = json.loads(json.dumps(one.state()['waits'])); self.assertEqual({w['tool']: (w['q'], w['options'], w['parts']) for w in waits}, {tool: ('Which price?', ['5', '7'], parts) for tool in ('Claude Code', 'Codex')})
+                self.assertEqual([len(w['all_questions']) for w in one.brief()['waiting']], [2, 2]); self.assertEqual([w['parts'] for w in one.summary([])['waits']], [2, 2])
+
+
+class Saving(unittest.TestCase):
+    def setUp(self):
+        from unittest import mock
+        import board
+        folder = tempfile.TemporaryDirectory(); self.addCleanup(folder.cleanup); self.home = os.path.realpath(folder.name); self.root = self.home + '/shop'; os.makedirs(self.root); self.board = board
+        for one in (mock.patch.dict(os.environ, {'HOME': self.home, 'CLAUDE_CONFIG_DIR': self.home + '/.claude', 'CODEX_HOME': self.home + '/.codex', 'GIT_CONFIG_GLOBAL': '/dev/null'}), mock.patch.object(board, 'HOME', self.home + '/ps')): one.start(); self.addCleanup(one.stop)
+        for name in ('a.py', 'one.png', 'two.png'):
+            with open(f'{self.root}/{name}', 'w') as f: f.write(name * 9)
+        self.git('init', '-q'); self.git('add', '-A'); self.git('commit', '-qm', 'one'); self.id = board.id_of(self.root)
+
+    def git(self, *args):
+        subprocess.run(['git', '-C', self.root, '-c', 'user.name=a', '-c', 'user.email=a@b.c', *args], check=True, capture_output=True)
+
+    def about(self, picture, rows=()):
+        return {'about': {'now': 'ok', 'features': [{'id': 'f', 'name': 'F', 'what': 'w', 'state': 'partly', 'missing': 'm', 'files': ['a.py'], 'pics': [picture], 'rows': list(rows)}]}}
+
+    def test_a_refused_overview_leaves_the_pictures_in_use(self):
+        here = lambda: sorted(os.listdir(f'{self.home}/ps/about/{self.id}')); kept = lambda: [name for one in self.board.notes_of(self.id)['about']['features'] for name in one['kept']]
+        self.board.merge(self.id, self.about('one.png'), self.root); old = kept(); self.assertEqual(here(), old); time.sleep(1.1)  # the time is in the name
+        with self.assertRaises(ValueError): self.board.merge(self.id, self.about('two.png', ['nowhere']), self.root)
+        self.assertEqual(kept(), old); self.assertLessEqual(set(old), set(here()))
+        self.board.merge(self.id, self.about('two.png'), self.root); self.assertEqual(here(), kept(), 'what nothing shows any more is gone')
+
+    def test_what_the_page_saves_while_an_overview_is_made_stays(self):
+        from unittest import mock
+        def refresh(reader): self.board.merge(self.id, {'done': ['a@1']}); return {}
+        with mock.patch.object(self.board.Reader, 'refresh', refresh): self.board.merge(self.id, self.about('one.png'), self.root)
+        notes = self.board.notes_of(self.id); self.assertEqual((notes['done'], notes['about']['now']), (['a@1'], 'ok'))
+
+    @unittest.skipUnless(os.name == 'posix', 'nothing is locked on Windows yet')
+    def test_two_programs_that_save_wait_for_each_other(self):
+        code = f"import sys; sys.path.insert(0, {SCRIPTS!r}); import board; board.merge({self.id!r}, {{'done': ['b@2']}})"
+        with self.board.alone(self.id):
+            other = subprocess.Popen([sys.executable, '-c', code], env={**os.environ, 'PROJECT_STATUS_HOME': self.home + '/ps'})
+            with self.assertRaises(subprocess.TimeoutExpired): other.wait(1)
+        self.assertEqual(other.wait(20), 0); self.assertEqual(self.board.notes_of(self.id)['done'], ['b@2'])
+
+    def test_a_renamed_file_is_one_file_that_is_not_committed(self):
+        from overview import not_committed
+        self.git('mv', 'a.py', 'b.py')
+        with open(self.root + '/new.txt', 'w') as f: f.write('n')
+        self.assertEqual(sorted(not_committed(self.root)), ['b.py', 'new.txt'])
 
 
 class Whole(unittest.TestCase):

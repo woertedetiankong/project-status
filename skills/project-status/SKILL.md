@@ -53,7 +53,7 @@ Write names and questions in the person's language, as they would say them.
 - **rows**: the person's requirements ("Paying", "Photos of the flowers"), not code modules and not tools. Use the rows that exist. Aim for 3 to 10 in a project; research and tool choices can share one row. An `id` is short and never changes; send it again with a new `name` to rename the row.
 - **talks**: where each conversation belongs. A sub-agent (its `under` is filled) follows the conversation that sent it, so list it only when it belongs elsewhere. A long conversation that moved from one requirement to another gets a list with times. Leave out conversations that have nothing to do with the project's work.
 - **names**: what each sub-agent did, in a few plain words ("Implement retry flow for declined cards" becomes 付款失败后重试). Conversations keep their own title.
-- **asks**: for each entry in `waiting`, read `end_of_message` and `recap`.
+- **asks**: for each entry in `waiting`, read `end_of_message` and `recap`. If it has `all_questions`, it asks several things at once: `q` says what they are about together, and the page shows each one.
   - Still a decision, an approval, an answer or something to look at: write `q`, under about 30 characters in Chinese or 12 words in English, so that it can be understood without opening the conversation. Say the thing itself ("首页的新照片行不行"), not "waiting for confirmation".
   - Only polite ("anything else?", "tell me when you want the server stopped"), an offer nobody needs to answer, or plainly overtaken by later work: write `false`.
   - Not sure: leave it as it is.

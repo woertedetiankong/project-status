@@ -357,7 +357,7 @@ def write(root: str, ref: str, given: dict) -> dict:
         'name': os.path.basename(root), 'shows': shows, 'blocks': blocks, 'links': links, 'watch': points('watch'), 'questions': points('questions'),
         'undo': {'text': words(undo, 'text', 'undo', 400), 'command': words(undo, 'command', 'undo', 200, False), **checked(undo, 'undo')},
         'commits': [{key: one[key] for key in ('id', 'at', 'title')} for one in change.commits()],
-        'files': [{'path': one['path'], 'add': one['add'], 'del': one['del'], 'block': placed[one['path']], 'patch': patches.get(one['path'], '')[:PATCH],
+        'files': [{'path': one['path'], 'was': one['was'] if one['was'] != one['path'] else None, 'binary': one['binary'], 'add': one['add'], 'del': one['del'], 'block': placed[one['path']], 'patch': patches.get(one['path'], '')[:PATCH],
                    'cut': len(patches.get(one['path'], '')) > PATCH} for one in change.files[:400]],
         'total': {'files': len(change.files), 'add': sum(one['add'] for one in change.files), 'del': sum(one['del'] for one in change.files)},
     }

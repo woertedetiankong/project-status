@@ -34,6 +34,7 @@ class Turn:
     ask: str = ''
     sure: bool = False  # the tool itself recorded that it asks; otherwise it is read from the text
     options: list = field(default_factory=list)
+    parts: list = field(default_factory=list)  # when it asks several things at once: each question with its options
     recap: str = ''
     end: float = 0.0  # 0 while it goes on
     recorded: bool = False  # the tool recorded how the turn ended
@@ -121,6 +122,12 @@ def texts(content) -> str:
     if isinstance(content, str):
         return content
     return '\n'.join(x.get('text', '') for x in content or [] if isinstance(x, dict) and x.get('type') == 'text')
+
+
+def asked(given: dict) -> list:
+    """The questions a tool recorded, each with its options."""
+    return [(one.get('question') or one.get('title') or '?', [x if isinstance(x, str) else x.get('label', '') for x in one.get('options') or [] if isinstance(x, (str, dict))])
+            for one in given.get('questions') or [] if isinstance(one, dict)]
 
 
 class Tool:
@@ -316,10 +323,9 @@ class Claude(Tool):
                     turn.ask, turn.recap = given.get('ask') or '', given.get('recap') or ''
                     turn.options = [x.get('label', '') for x in given.get('actions') or [] if isinstance(x, dict)]
                 elif name in ('AskUserQuestion', 'ExitPlanMode'):
-                    first = (given.get('questions') or [{}])[0] if name == 'AskUserQuestion' else {}
+                    every = asked(given) or [('plan', [])]
                     turn.recorded, turn.sure, done = True, True, True
-                    turn.ask = first.get('question') or 'plan'
-                    turn.options = [x.get('label', '') for x in first.get('options') or [] if isinstance(x, dict)]
+                    (turn.ask, turn.options), turn.parts = every[0], every if len(every) > 1 else []
                     talk.pending[part.get('id')] = True
                 elif name == 'SendUserFile':
                     turn.files += [str(x) for x in given.get('files') or [] if str(x).lower().endswith(MEDIA)]
@@ -411,12 +417,12 @@ class Codex(Tool):
             talk.finish(at)
         elif kind in ('function_call', 'custom_tool_call') and 'request_user_input' in str(part.get('name')) and talk.turns:
             try:
-                first = (json.loads(part.get('arguments') or part.get('input') or '{}').get('questions') or [{}])[0]
+                every = asked(json.loads(part.get('arguments') or part.get('input') or '{}')) or [('', [])]
             except (ValueError, AttributeError):
-                first = {}
+                every = [('', [])]
             turn = talk.turns[-1]
-            turn.recorded, turn.sure, turn.ask = True, True, first.get('question') or first.get('title') or ''
-            turn.options = [x if isinstance(x, str) else x.get('label', '') for x in first.get('options') or []]
+            turn.recorded, turn.sure = True, True
+            (turn.ask, turn.options), turn.parts = every[0], every if len(every) > 1 else []
             turn.end = at
             talk.pending[part.get('call_id')] = True
         elif kind in ('function_call_output', 'custom_tool_call_output') and talk.pending.pop(part.get('call_id'), None):

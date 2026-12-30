@@ -58,7 +58,7 @@ This needs git. The AI reads code and runs the project in copies, so it takes lo
 - The whole flow has been tried in Claude Code only. The records of Codex and Antigravity are read, but the skill has not been run inside them yet.
 - A Claude Code conversation opened in a folder above the project counts only if at least a quarter of it took place inside the project, and not if it has been untouched for 120 days.
 - None of the three tools documents its record format, so an update can break reading. The page says which tool is missing; the others go on.
-- Some of "waits for you" is read from an agent's last paragraph, and can be wrong. "Not needed any more" takes a card away, and can be undone right after.
+- Some of "waits for you" is read from an agent's last few lines, and can be wrong. "Not needed any more" takes a card away, and can be undone right after.
 - An agent that went quiet before it was done is listed under "for you to decide", for three days. Whether it waits for a permission or its window was closed is a guess: in Claude Code the page says "may need your permission" when something it wants to do has not started after 3 minutes; for sub-agents, Codex and Antigravity after 15.
 
 ## Tests
